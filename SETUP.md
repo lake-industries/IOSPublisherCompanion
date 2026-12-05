@@ -1,21 +1,26 @@
 # React Native Project Setup Guide
 
-This is a React Native CLI project for the iOS Publisher Companion app, designed as a cross-platform replacement for the SwiftUI iOS-only version.
+This is a React Native CLI project (React Native 0.88) for the iOS Publisher Companion app.
+
+## Requirements
+
+- **Node.js 22.11+** (22 LTS or newer)
+- **Xcode** (latest) with command line tools
+- **CocoaPods** — via Bundler: `bundle install` (a `Gemfile` is included)
 
 ## Quick Start
 
 ### 1. Install Dependencies
 
-```powershell
+```bash
 npm install
 ```
 
 ### 2. Install iOS Pod Dependencies
 
 ```bash
-cd ios
-pod install
-cd ..
+bundle install
+bundle exec pod install --project-directory=ios
 ```
 
 ### 3. Start Development
@@ -30,12 +35,6 @@ npm start
 
 ```bash
 npm run ios
-```
-
-Or run on Android:
-
-```bash
-npm run android
 ```
 
 ## Project Structure
@@ -118,7 +117,7 @@ The Windows npm environment encountered issues with `npx react-native init`. If 
    node --version
    ```
 
-   (Requires Node 16+)
+   (Requires Node 22.11+)
 
 3. **Use Windows Subsystem for Linux (WSL2)** if issues persist:
    ```bash
@@ -131,10 +130,8 @@ The Windows npm environment encountered issues with `npx react-native init`. If 
 If you encounter pod installation issues:
 
 ```bash
-cd ios
-pod repo update
-pod install --repo-update
-cd ..
+bundle exec pod repo update
+bundle exec pod install --project-directory=ios --repo-update
 ```
 
 ### Metro Bundler Cache
@@ -149,7 +146,7 @@ npm start -- --reset-cache
 
 - [ ] Node.js 16+ installed
 - [ ] npm dependencies installed (`npm install`)
-- [ ] iOS pods installed (`cd ios && pod install && cd ..`)
+- [ ] iOS pods installed (`bundle exec pod install --project-directory=ios`)
 - [ ] Metro bundler running (`npm start`)
 - [ ] iOS simulator/Android emulator open
 - [ ] App running on device
@@ -250,10 +247,8 @@ npm start -- --reset-cache
 ### iOS build fails
 
 ```bash
-cd ios
-rm -rf Pods Podfile.lock
-pod install
-cd ..
+rm -rf ios/Pods ios/Podfile.lock
+bundle exec pod install --project-directory=ios
 npm run ios
 ```
 
@@ -268,7 +263,7 @@ npm run android
 
 ### AsyncStorage not working
 
-- Check that `@react-native-community/async-storage` is in node_modules
+- Check that `@react-native-async-storage/async-storage` is in node_modules
 - Verify app permissions on device
 - Check Android manifest or iOS permissions
 
