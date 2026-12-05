@@ -604,9 +604,9 @@ export default function SimulatorTab({ projects, onAdd, onDelete, onUpdate, cust
   )
 
   const renderCodeTab = () => {
-   // if (selectedProject?.projectType === 'piano') {
-   //   return renderPianoTab()
-   // }
+    if (selectedProject?.projectType === 'piano') {
+      return renderPianoTab()
+    }
 
     return (
       <div>

@@ -3,6 +3,9 @@ import ProjectsTab from '../components/ProjectsTab'
 import CodeTab from '../components/CodeTab'
 import PreviewTab from '../components/PreviewTab'
 import FunctionsTab from '../components/FunctionsTab'
+import GitHubImportModal from '../components/GitHubImportModal'
+import { getRepoFromUrl } from '../utils/urlParams'
+import { importProjectFromGitHub } from '../utils/github'
 
 // Built-in interpreter functions
 const INTERPRETER_FUNCTIONS = {
@@ -74,6 +77,25 @@ export default function SimulatorTab({ projects, onAdd, onDelete, onUpdate, cust
     theme: 'light',
   })
   const [localCustomFunctions, setLocalCustomFunctions] = useState(customFunctions || [])
+  const [showGitHubImport, setShowGitHubImport] = useState(false)
+
+  // Auto-import from GitHub if repo parameter is in URL
+  useEffect(() => {
+    const repoParam = getRepoFromUrl()
+    if (repoParam && projects.length === 0) {
+      const autoImport = async () => {
+        try {
+          const project = await importProjectFromGitHub(repoParam.owner, repoParam.repo, repoParam.branch)
+          if (onAdd) {
+            onAdd(project)
+          }
+        } catch (err) {
+          console.error('Failed to auto-import from GitHub:', err)
+        }
+      }
+      autoImport()
+    }
+  }, [])
 
   const updateSimulator = (updates) => {
     setSimulatorState(prev => ({ ...prev, ...updates }))
@@ -149,6 +171,13 @@ export default function SimulatorTab({ projects, onAdd, onDelete, onUpdate, cust
   const handleUpdateProject = (projectId, updates) => {
     if (onUpdate) {
       onUpdate(projectId, updates)
+    }
+  }
+
+  const handleImportFromGitHub = (project) => {
+    if (onAdd) {
+      onAdd(project)
+      setShowGitHubImport(false)
     }
   }
 
@@ -295,9 +324,34 @@ export default function SimulatorTab({ projects, onAdd, onDelete, onUpdate, cust
 
       <div style={{ background: '#fff', padding: '12px', borderRadius: '8px' }}>
         <p style={{ fontSize: '12px', color: '#666', lineHeight: '1.5' }}>
-          <strong>Tip:</strong> Use "Load Project" to browse environments and select projects visually from dropdown lists.
+          <strong>Tip:</strong> Use "Load Project" to browse environments and select projects visually from dropdown lists. Or click "Import from GitHub" to load a project from any GitHub repository.
         </p>
+        <button
+          onClick={() => setShowGitHubImport(true)}
+          style={{
+            marginTop: '12px',
+            padding: '8px 16px',
+            backgroundColor: '#0366d6',
+            color: '#fff',
+            border: 'none',
+            borderRadius: '6px',
+            fontSize: '13px',
+            fontWeight: '600',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px'
+          }}
+        >
+          🔗 Import from GitHub
+        </button>
       </div>
+
+      <GitHubImportModal
+        isOpen={showGitHubImport}
+        onClose={() => setShowGitHubImport(false)}
+        onImport={handleImportFromGitHub}
+      />
     </div>
   )
 }

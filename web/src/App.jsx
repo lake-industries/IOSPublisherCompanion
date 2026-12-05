@@ -4,6 +4,7 @@ import ProjectsTab from './tabs/ProjectsTab'
 import CodeEditorTab from './tabs/CodeEditorTab'
 import PreviewTab from './tabs/PreviewTab'
 import SimulatorTab from './tabs/SimulatorTab'
+import TaskRoutingTab from './tabs/TaskRoutingTab'
 import StorageSettings from './components/StorageSettings'
 import { StorageManager } from './utils/storage'
 
@@ -100,6 +101,8 @@ function App() {
             onCustomFunctionsChange={setCustomFunctions}
           />
         )
+      case 'task-routing':
+        return <TaskRoutingTab projects={projects} />
       case 'storage':
         return (
           <StorageSettings
@@ -152,6 +155,12 @@ function App() {
           onClick={() => setActiveTab('simulator')}
         >
           Simulator
+        </button>
+        <button
+          className={`nav-btn ${activeTab === 'task-routing' ? 'active' : ''}`}
+          onClick={() => setActiveTab('task-routing')}
+        >
+          Task Routing
         </button>
         <button
           className={`nav-btn ${activeTab === 'storage' ? 'active' : ''}`}
