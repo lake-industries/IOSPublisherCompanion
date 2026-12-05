@@ -48,7 +48,7 @@ const SimulatorScreen = () => {
     }
   };
 
-  const selectedProject = projects.find(p => p.id === selectedProjectId);
+  const selectedProject = projects.find(p => p.id === currentSession.selectedProjectId);
 
   const renderProjectsList = () => (
     <View style={styles.simulatorContent}>
