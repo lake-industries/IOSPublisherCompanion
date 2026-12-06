@@ -278,6 +278,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   offsetRef.current = offset;
   const panStart = useRef({ x: 0, y: 0 });
   const momentum = useRef<number | null>(null);
+  const panMoved = useRef(false);
 
   const clampX = (x: number) => Math.min(400, Math.max(-CANVAS_W, x));
   const clampY = (y: number) => Math.min(400, Math.max(-CANVAS_H, y));
@@ -319,9 +320,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
         Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
       onPanResponderGrant: () => {
         stopMomentum();
+        panMoved.current = false;
         panStart.current = { ...offsetRef.current };
       },
       onPanResponderMove: (_e, g) => {
+        panMoved.current = true;
         setOffset({
           x: clampX(panStart.current.x + g.dx),
           y: clampY(panStart.current.y + g.dy),
@@ -538,6 +541,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
           onTouchEnd={e => {
             // Only taps on empty canvas background (not node/edge children)
             if (e.target !== e.currentTarget) return;
+            // A press-and-hold or pan drag is not a tap: keep selection
+            if (panMoved.current) {
+              panMoved.current = false;
+              return;
+            }
             const { locationX, locationY } = e.nativeEvent;
             if (placingKind) {
               addNodeAt(placingKind, locationX - NODE_W / 2, locationY - 20);
