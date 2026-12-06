@@ -6,24 +6,22 @@ import {
   ScrollView,
   TouchableOpacity,
   FlatList,
-  TextInput,
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
-
-type SimulatorTab = 'projects' | 'code' | 'preview';
+import { parseAppSchema } from '../schema/appSchema';
+import AppRuntime from '../runtime/AppRuntime';
 
 interface SessionState {
   id: string;
   selectedProjectId: string | null;
-  activeTab: SimulatorTab;
 }
 
 const SimulatorScreen = () => {
   const [sessions, setSessions] = useState<SessionState[]>([
-    { id: '1', selectedProjectId: null, activeTab: 'projects' },
+    { id: '1', selectedProjectId: null },
   ]);
   const [activeSessionId, setActiveSessionId] = useState('1');
-  const { projects, deleteProject } = useProjects();
+  const { projects } = useProjects();
 
   const currentSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
 
@@ -35,7 +33,7 @@ const SimulatorScreen = () => {
 
   const addSession = () => {
     const newId = String(Math.max(...sessions.map(s => parseInt(s.id, 10))) + 1);
-    setSessions([...sessions, { id: newId, selectedProjectId: null, activeTab: 'projects' }]);
+    setSessions([...sessions, { id: newId, selectedProjectId: null }]);
     setActiveSessionId(newId);
   };
 
@@ -50,13 +48,13 @@ const SimulatorScreen = () => {
 
   const selectedProject = projects.find(p => p.id === currentSession.selectedProjectId);
 
-  const renderProjectsList = () => (
-    <View style={styles.simulatorContent}>
-      <Text style={styles.simulatorTitle}>Projects</Text>
+  const renderProjectPicker = () => (
+    <View style={styles.pickerContent}>
+      <Text style={styles.pickerTitle}>Run a project</Text>
       {projects.length === 0 ? (
         <View style={styles.emptyState}>
           <Text style={styles.emptyText}>No projects yet</Text>
-          <Text style={styles.emptySubtext}>Create your first iOS project</Text>
+          <Text style={styles.emptySubtext}>Create a project in the Projects tab first</Text>
         </View>
       ) : (
         <FlatList
@@ -64,87 +62,50 @@ const SimulatorScreen = () => {
           keyExtractor={(item) => item.id}
           scrollEnabled={false}
           renderItem={({ item }) => (
-            <View style={styles.projectCard}>
-              <TouchableOpacity
-                onPress={() => updateSession({ selectedProjectId: item.id })}
-                style={styles.projectInfo}
-              >
-                <Text style={styles.projectName}>{item.name}</Text>
-                <Text style={styles.projectMeta}>{item.bundleId}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => deleteProject(item.id)}
-                style={styles.deleteBtn}
-              >
-                <Text style={styles.deleteBtnText}>Delete</Text>
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity
+              style={styles.projectCard}
+              onPress={() => updateSession({ selectedProjectId: item.id })}
+            >
+              <Text style={styles.projectName}>{item.name}</Text>
+              <Text style={styles.projectMeta}>{item.bundleId} · v{item.version}</Text>
+            </TouchableOpacity>
           )}
         />
       )}
     </View>
   );
 
-  const renderCodeEditor = () => (
-    <View style={styles.simulatorContent}>
-      <Text style={styles.simulatorTitle}>Code Editor</Text>
-      {selectedProject ? (
-        <View>
-          <Text style={styles.projectName}>{selectedProject.name}</Text>
-          <TextInput
-            style={styles.codeInput}
-            value={selectedProject.code}
-            editable={false}
-            multiline
-            placeholder="No code yet"
-          />
-        </View>
-      ) : (
-        <View style={styles.emptyState}>
-          <Text style={styles.emptyText}>No project selected</Text>
-          <Text style={styles.emptySubtext}>Select a project from Projects tab</Text>
-        </View>
-      )}
-    </View>
-  );
+  const renderRuntime = () => {
+    if (!selectedProject) {
+      return null;
+    }
 
-  const renderPreview = () => (
-    <View style={styles.simulatorContent}>
-      <Text style={styles.simulatorTitle}>Preview</Text>
-      {selectedProject ? (
-        <ScrollView>
-          <View style={styles.previewCard}>
-            <Text style={styles.previewLabel}>Project Name</Text>
-            <Text style={styles.previewValue}>{selectedProject.name}</Text>
+    const result = parseAppSchema(selectedProject.code ?? '');
 
-            <Text style={styles.previewLabel}>Bundle ID</Text>
-            <Text style={styles.previewValue}>{selectedProject.bundleId}</Text>
-
-            <Text style={styles.previewLabel}>Team ID</Text>
-            <Text style={styles.previewValue}>{selectedProject.teamId}</Text>
-
-            <Text style={styles.previewLabel}>Version</Text>
-            <Text style={styles.previewValue}>{selectedProject.version}</Text>
-
-            <Text style={styles.previewLabel}>Created</Text>
-            <Text style={styles.previewValue}>
-              {new Date(selectedProject.createdAt).toLocaleDateString()}
-            </Text>
-
-            <Text style={styles.previewLabel}>Last Updated</Text>
-            <Text style={styles.previewValue}>
-              {new Date(selectedProject.updatedAt).toLocaleDateString()}
-            </Text>
-          </View>
+    if (!result.schema) {
+      return (
+        <ScrollView style={styles.errorContent}>
+          <Text style={styles.errorTitle}>Can't run "{selectedProject.name}"</Text>
+          <Text style={styles.errorSubtext}>
+            This project's code isn't a valid app schema. Fix it in the Code Editor tab.
+          </Text>
+          {result.errors.map((err, i) => (
+            <View key={i} style={styles.errorRow}>
+              <Text style={styles.errorBullet}>•</Text>
+              <Text style={styles.errorText}>{err}</Text>
+            </View>
+          ))}
         </ScrollView>
-      ) : (
-        <View style={styles.emptyState}>
-          <Text style={styles.emptyText}>No project selected</Text>
-          <Text style={styles.emptySubtext}>Select a project to preview</Text>
-        </View>
-      )}
-    </View>
-  );
+      );
+    }
+
+    return (
+      <AppRuntime
+        key={`${selectedProject.id}:${selectedProject.updatedAt}`}
+        schema={result.schema}
+      />
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -180,54 +141,35 @@ const SimulatorScreen = () => {
 
       {/* Simulator Frame */}
       <View style={styles.simulatorFrame}>
-        {/* Simulator Header (Phone Status Bar) */}
+        {/* Status Bar */}
         <View style={styles.simulatorHeader}>
           <Text style={styles.simulatorTime}>9:41</Text>
           <Text style={styles.simulatorSignal}>●●●●●</Text>
         </View>
 
         {/* Content Area */}
-        <ScrollView style={styles.simulatorContentWrapper}>
-          {currentSession.activeTab === 'projects' && renderProjectsList()}
-          {currentSession.activeTab === 'code' && renderCodeEditor()}
-          {currentSession.activeTab === 'preview' && renderPreview()}
-        </ScrollView>
-
-        {/* Simulator Tabs (Bottom) */}
-        <View style={styles.simulatorTabs}>
-          <TouchableOpacity
-            style={[styles.simulatorTab, currentSession.activeTab === 'projects' && styles.activeTab]}
-            onPress={() => updateSession({ activeTab: 'projects' })}
-          >
-            <Text style={[styles.tabText, currentSession.activeTab === 'projects' && styles.activeTabText]}>
-              Projects
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.simulatorTab, currentSession.activeTab === 'code' && styles.activeTab]}
-            onPress={() => updateSession({ activeTab: 'code' })}
-          >
-            <Text style={[styles.tabText, currentSession.activeTab === 'code' && styles.activeTabText]}>
-              Code
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.simulatorTab, currentSession.activeTab === 'preview' && styles.activeTab]}
-            onPress={() => updateSession({ activeTab: 'preview' })}
-          >
-            <Text style={[styles.tabText, currentSession.activeTab === 'preview' && styles.activeTabText]}>
-              Preview
-            </Text>
-          </TouchableOpacity>
+        <View style={styles.simulatorContentWrapper}>
+          {selectedProject ? renderRuntime() : renderProjectPicker()}
         </View>
-      </View>
 
-      {/* Info Text */}
-      <View style={styles.infoSection}>
-        <Text style={styles.infoTitle}>App Simulator</Text>
-        <Text style={styles.infoText}>
-          Test multiple projects in parallel. Each session has its own state. Tap "+ New" to add more sessions.
-        </Text>
+        {/* Bottom Bar */}
+        <View style={styles.simulatorFooter}>
+          {selectedProject ? (
+            <>
+              <Text style={styles.footerProjectName} numberOfLines={1}>
+                {selectedProject.name}
+              </Text>
+              <TouchableOpacity
+                style={styles.stopButton}
+                onPress={() => updateSession({ selectedProjectId: null })}
+              >
+                <Text style={styles.stopButtonText}>Stop</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <Text style={styles.footerHint}>Select a project to run it live</Text>
+          )}
+        </View>
       </View>
     </View>
   );
@@ -299,7 +241,6 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     overflow: 'hidden',
     maxWidth: '100%',
-    aspectRatio: 9 / 16,
     marginHorizontal: 16,
     marginVertical: 12,
     shadowColor: '#000',
@@ -330,14 +271,48 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#fff',
   },
-  simulatorContent: {
-    padding: 12,
+  simulatorFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#f9f9f9',
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+    paddingHorizontal: 12,
+    height: 44,
   },
-  simulatorTitle: {
+  footerProjectName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#000',
+    flex: 1,
+    marginRight: 8,
+  },
+  footerHint: {
+    fontSize: 12,
+    color: '#999',
+    flex: 1,
+    textAlign: 'center',
+  },
+  stopButton: {
+    backgroundColor: '#FF3B30',
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 5,
+  },
+  stopButtonText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pickerContent: {
+    padding: 16,
+  },
+  pickerTitle: {
     fontSize: 18,
     fontWeight: '700',
-    marginBottom: 12,
     color: '#000',
+    marginBottom: 12,
   },
   emptyState: {
     alignItems: 'center',
@@ -353,20 +328,15 @@ const styles = StyleSheet.create({
   emptySubtext: {
     fontSize: 13,
     color: '#999',
+    textAlign: 'center',
   },
   projectCard: {
     backgroundColor: '#f9f9f9',
     borderRadius: 8,
     padding: 12,
     marginBottom: 8,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     borderLeftWidth: 4,
-    borderLeftColor: '#007AFF',
-  },
-  projectInfo: {
-    flex: 1,
+    borderLeftColor: '#34C759',
   },
   projectName: {
     fontSize: 14,
@@ -378,87 +348,35 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#666',
   },
-  deleteBtn: {
-    backgroundColor: '#FF3B30',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 4,
+  errorContent: {
+    padding: 16,
   },
-  deleteBtnText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  codeInput: {
-    backgroundColor: '#f0f0f0',
-    borderRadius: 6,
-    padding: 10,
-    fontFamily: 'Courier New',
-    fontSize: 11,
-    minHeight: 120,
-    color: '#000',
-    marginTop: 8,
-  },
-  previewCard: {
-    backgroundColor: '#f9f9f9',
-    borderRadius: 8,
-    padding: 12,
-  },
-  previewLabel: {
-    fontSize: 12,
-    color: '#666',
-    fontWeight: '600',
-    marginTop: 12,
-    marginBottom: 4,
-  },
-  previewValue: {
-    fontSize: 14,
-    color: '#000',
-    fontWeight: '500',
-  },
-  simulatorTabs: {
-    flexDirection: 'row',
-    backgroundColor: '#f9f9f9',
-    borderTopWidth: 1,
-    borderTopColor: '#e0e0e0',
-    height: 50,
-  },
-  simulatorTab: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderBottomWidth: 2,
-    borderBottomColor: 'transparent',
-  },
-  activeTab: {
-    borderBottomColor: '#007AFF',
-  },
-  tabText: {
-    fontSize: 12,
-    color: '#666',
-    fontWeight: '500',
-  },
-  activeTabText: {
-    color: '#007AFF',
+  errorTitle: {
+    fontSize: 16,
     fontWeight: '700',
-  },
-  infoSection: {
-    backgroundColor: '#fff',
-    borderRadius: 8,
-    padding: 12,
-    marginHorizontal: 16,
-    marginBottom: 16,
-  },
-  infoTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#000',
+    color: '#FF3B30',
     marginBottom: 6,
   },
-  infoText: {
-    fontSize: 12,
+  errorSubtext: {
+    fontSize: 13,
     color: '#666',
+    marginBottom: 12,
     lineHeight: 18,
+  },
+  errorRow: {
+    flexDirection: 'row',
+    marginBottom: 6,
+  },
+  errorBullet: {
+    color: '#FF3B30',
+    marginRight: 6,
+    fontSize: 13,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#333',
+    fontFamily: 'Courier New',
   },
 });
 

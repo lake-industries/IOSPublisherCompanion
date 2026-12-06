@@ -159,15 +159,17 @@ npm start -- --reset-cache
    - Fill in: Name, Bundle ID, Team ID, Version
    - Tap "Create Project"
 
-2. **Edit Code**
+2. **Edit the app schema**
    - Go to "Code Editor" tab
-   - Select a project from dropdown
-   - Write Swift code in the editor
-   - Tap "Save Code"
+   - Select a project from the top row
+   - New projects start with a working example schema; edit the JSON (or tap "Insert starter template" to restore it)
+   - Tap "Save Code" — invalid schemas are rejected with a list of errors
 
-3. **View Preview**
-   - Go to "Preview" tab
-   - Select a project to view details and code
+3. **Run the project live**
+   - Go to "Simulator" tab
+   - Tap a project in "Run a project"
+   - The app runs live in the phone frame: buttons, inputs, lists, and screen navigation all work
+   - Tap "Stop" to pick a different project
 
 4. **Delete Project**
    - In "Projects" tab, tap "Delete" button on a project card

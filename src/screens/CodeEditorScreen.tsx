@@ -9,6 +9,7 @@ import {
   Keyboard,
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
+import { parseAppSchema, STARTER_SCHEMA } from '../schema/appSchema';
 import { NavigationProps } from '../types';
 
 const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
@@ -37,6 +38,16 @@ const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
       return;
     }
 
+    const result = parseAppSchema(code);
+    if (!result.schema) {
+      Alert.alert(
+        'Invalid app schema',
+        result.errors.slice(0, 5).join('\n') +
+          (result.errors.length > 5 ? `\n… and ${result.errors.length - 5} more` : '')
+      );
+      return;
+    }
+
     try {
       await updateProject(selectedProjectId, { code });
       Alert.alert('Success', 'Code saved successfully');
@@ -44,6 +55,17 @@ const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
       const errorMsg = error instanceof Error ? error.message : 'Failed to save code';
       Alert.alert('Error', errorMsg);
     }
+  };
+
+  const handleInsertTemplate = () => {
+    Alert.alert(
+      'Insert starter template?',
+      'This replaces the current code with a working example app schema.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Insert', onPress: () => setCode(STARTER_SCHEMA) },
+      ]
+    );
   };
 
   if (projects.length === 0) {
@@ -91,13 +113,18 @@ const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
         multiline
         value={code}
         onChangeText={setCode}
-        placeholder="Write your Swift code here..."
+        placeholder='App schema (JSON, format "ipc-app@1") — tap "Insert starter template" for a working example'
         placeholderTextColor="#999"
       />
 
-      <TouchableOpacity style={styles.saveButton} onPress={handleSaveCode}>
-        <Text style={styles.saveButtonText}>Save Code</Text>
-      </TouchableOpacity>
+      <View style={styles.buttonRow}>
+        <TouchableOpacity style={styles.templateButton} onPress={handleInsertTemplate}>
+          <Text style={styles.templateButtonText}>Insert starter template</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.saveButton} onPress={handleSaveCode}>
+          <Text style={styles.saveButtonText}>Save Code</Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 };
@@ -183,11 +210,30 @@ const styles = StyleSheet.create({
     color: '#000',
     textAlignVertical: 'top',
   },
-  saveButton: {
-    backgroundColor: '#007AFF',
-    paddingVertical: 12,
+  buttonRow: {
+    flexDirection: 'row',
     marginHorizontal: 16,
     marginBottom: 16,
+  },
+  templateButton: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#007AFF',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  templateButtonText: {
+    color: '#007AFF',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  saveButton: {
+    flex: 1,
+    backgroundColor: '#007AFF',
+    paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',
   },

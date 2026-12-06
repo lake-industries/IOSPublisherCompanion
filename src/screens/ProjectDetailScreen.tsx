@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
+import { STARTER_SCHEMA } from '../schema/appSchema';
 import { NavigationProps } from '../types';
 
 interface ProjectDetailScreenProps extends NavigationProps {
@@ -80,7 +81,7 @@ const ProjectDetailScreen: React.FC<ProjectDetailScreenProps> = ({ navigation, r
           bundleId,
           teamId,
           version,
-          code: '',
+          code: STARTER_SCHEMA,
         });
         Alert.alert('Success', 'Project created successfully');
         setName('');
