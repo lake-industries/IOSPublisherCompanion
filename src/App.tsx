@@ -10,6 +10,7 @@ import CodeEditorScreen from './screens/CodeEditorScreen';
 import PreviewScreen from './screens/PreviewScreen';
 import SimulatorScreen from './screens/SimulatorScreen';
 import NodeLabScreen from './screens/NodeLabScreen';
+import TypeEditorScreen from './screens/TypeEditorScreen';
 import { ProjectProvider } from './context/ProjectContext';
 
 const Tab = createBottomTabNavigator();
@@ -68,6 +69,18 @@ const NodeLabStack = () => {
   );
 };
 
+const TypesStack = () => {
+  return (
+    <Stack.Navigator>
+      <Stack.Screen
+        name="TypesMain"
+        component={TypeEditorScreen}
+        options={{ title: 'Type Editor' }}
+      />
+    </Stack.Navigator>
+  );
+};
+
 const SimulatorStack = () => {
   return (
     <Stack.Navigator>
@@ -89,6 +102,7 @@ const RootNavigator = () => {
           : route.name === 'CodeEditorTab' ? 'Code'
           : route.name === 'PreviewTab' ? 'Preview'
           : route.name === 'NodeLabTab' ? 'Nodes'
+          : route.name === 'TypesTab' ? 'Types'
           : 'Simulator',
         headerShown: false,
         tabBarLabelStyle: { fontSize: 11 },
@@ -102,6 +116,7 @@ const RootNavigator = () => {
       <Tab.Screen name="CodeEditorTab" component={CodeEditorStack} />
       <Tab.Screen name="PreviewTab" component={PreviewStack} />
       <Tab.Screen name="NodeLabTab" component={NodeLabStack} />
+      <Tab.Screen name="TypesTab" component={TypesStack} />
       <Tab.Screen name="SimulatorTab" component={SimulatorStack} />
     </Tab.Navigator>
   );
