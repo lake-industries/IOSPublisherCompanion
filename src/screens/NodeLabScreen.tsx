@@ -262,9 +262,10 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
 interface GraphEditorProps {
   initial: GraphSchema;
   onCommit: (graph: GraphSchema) => void;
+  onEditType: () => void;
 }
 
-const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
+const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType }) => {
   const [graph, setGraph] = useState<GraphSchema>(initial);
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -483,6 +484,13 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     });
   };
 
+  const setNodeLabel = (id: string, label: string) => {
+    commit({
+      ...graph,
+      nodes: graph.nodes.map(n => (n.id === id ? { ...n, label } : n)),
+    });
+  };
+
   return (
     <View style={styles.editorContainer}>
       <View style={styles.toolbar}>
@@ -613,6 +621,15 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
             {selectedDef.params ? ` · params: ${selectedDef.params.map(p => p.id).join(', ')}` : ''}
           </Text>
 
+          <Text style={styles.inspectorLabel}>Node label</Text>
+          <TextInput
+            style={styles.inspectorInput}
+            value={selectedNode.label ?? ''}
+            onChangeText={t => setNodeLabel(selectedNode.id, t)}
+            placeholder={selectedDef.title}
+            placeholderTextColor="#999"
+          />
+
           {typeDraft ? (
             <View>
               <Text style={styles.inspectorLabel}>Type name</Text>
@@ -655,6 +672,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
                 placeholder="e.g. a * b + c"
                 placeholderTextColor="#999"
               />
+              <TouchableOpacity style={styles.inspectorBtn} onPress={onEditType}>
+                <Text style={styles.inspectorBtnText}>Open in Type Editor</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             <TouchableOpacity style={styles.inspectorBtn} onPress={duplicateAsCustomType}>
@@ -667,7 +687,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   );
 };
 
-const NodeLabScreen: React.FC<NavigationProps> = () => {
+const NodeLabScreen: React.FC<NavigationProps> = ({ navigation }) => {
   const { projects, updateProject } = useProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
@@ -752,6 +772,7 @@ const NodeLabScreen: React.FC<NavigationProps> = () => {
           onCommit={graph =>
             updateProject(selectedProject.id, { code: JSON.stringify(graph, null, 2) })
           }
+          onEditType={() => navigation.navigate('TypesTab')}
         />
       )}
     </View>
