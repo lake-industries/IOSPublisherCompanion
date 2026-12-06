@@ -16,12 +16,13 @@ import {
   GraphSchema,
   GraphNode,
   GraphEdge,
+  NodeKindDef,
   NODE_REGISTRY,
-  nodeKindDef,
+  defForGraph,
+  evalExpression,
   parseGraphSchema,
   createStarterGraph,
   evaluateGraph,
-  nodeInputPorts,
 } from '../schema/graphSchema';
 import { uuid } from '../utils/uuid';
 
@@ -29,33 +30,42 @@ const CANVAS_W = 2400;
 const CANVAS_H = 1600;
 const NODE_W = 132;
 
-function portPosition(node: GraphNode, port: 'out' | string): { x: number; y: number } {
+const FALLBACK_DEF: (kind: string) => NodeKindDef = kind => ({
+  kind,
+  title: kind,
+  family: 'custom',
+  inputs: [],
+  hasOutput: true,
+});
+
+function portPosition(
+  node: GraphNode,
+  port: 'out' | string,
+  def: NodeKindDef
+): { x: number; y: number } {
   if (port === 'out') {
-    return { x: node.x + NODE_W, y: node.y + nodeHeight(node.kind) / 2 };
+    return { x: node.x + NODE_W, y: node.y + nodeHeight(node, def) / 2 };
   }
-  const ports = nodeInputPorts(node.kind);
-  const idx = Math.max(0, ports.findIndex(p => p.id === port));
-  const spacing = nodeHeight(node.kind) / (Math.max(ports.length, 1) + 1);
+  const idx = Math.max(0, def.inputs.findIndex(p => p.id === port));
+  const spacing = nodeHeight(node, def) / (Math.max(def.inputs.length, 1) + 1);
   return { x: node.x, y: node.y + spacing * (idx + 1) };
 }
 
-function nodeHeight(kind: string): number {
-  const def = nodeKindDef(kind);
-  const paramRows = (def?.params?.length ?? 0) + (kind === 'output' ? 1 : 0);
-  const bodyRows = Math.max(def?.inputs.length ?? 0, paramRows, 1);
+function nodeHeight(node: GraphNode, def: NodeKindDef): number {
+  const paramRows = (def.params?.length ?? 0) + (node.kind === 'output' ? 1 : 0);
+  const bodyRows = Math.max(def.inputs.length, paramRows, 1);
   return 42 + bodyRows * 44;
-}
-
-function kindTitle(kind: string): string {
-  return nodeKindDef(kind)?.title ?? kind;
 }
 
 interface NodeViewProps {
   node: GraphNode;
+  def: NodeKindDef;
   value: number | undefined;
+  selected: boolean;
   pendingFrom: string | null;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
+  onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onPortPress: (nodeId: string, port: 'out' | string, dir: 'in' | 'out') => void;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
@@ -63,10 +73,13 @@ interface NodeViewProps {
 
 const NodeView: React.FC<NodeViewProps> = ({
   node,
+  def,
   value,
+  selected,
   pendingFrom,
   onMove,
   onMoveEnd,
+  onSelect,
   onDelete,
   onPortPress,
   onParamChange,
@@ -76,6 +89,8 @@ const NodeView: React.FC<NodeViewProps> = ({
   const start = useRef({ x: 0, y: 0 });
   const moveEndRef = useRef(onMoveEnd);
   moveEndRef.current = onMoveEnd;
+  const selectRef = useRef(onSelect);
+  selectRef.current = onSelect;
 
   const pan = useRef(
     PanResponder.create({
@@ -87,22 +102,33 @@ const NodeView: React.FC<NodeViewProps> = ({
       onPanResponderMove: (_e, g) => {
         onMove(node.id, start.current.x + g.dx, start.current.y + g.dy);
       },
-      onPanResponderRelease: () => moveEndRef.current(),
+      onPanResponderRelease: (_e, g) => {
+        moveEndRef.current();
+        // A tap (no meaningful drag) on the header selects the node
+        if (Math.abs(g.dx) < 5 && Math.abs(g.dy) < 5) {
+          selectRef.current(node.id);
+        }
+      },
       onPanResponderTerminate: () => moveEndRef.current(),
     })
   ).current;
 
-  const def = nodeKindDef(node.kind);
-  const inputs = def?.inputs ?? [];
-  const params = def?.params ?? [];
-  const hasOutput = def ? def.hasOutput : true;
-  const h = nodeHeight(node.kind);
+  const inputs = def.inputs;
+  const params = def.params ?? [];
+  const hasOutput = def.hasOutput;
+  const h = nodeHeight(node, def);
 
   return (
-    <View style={[styles.node, { left: node.x, top: node.y, height: h, width: NODE_W }]}>
+    <View
+      style={[
+        styles.node,
+        { left: node.x, top: node.y, height: h, width: NODE_W },
+        selected && styles.nodeSelected,
+      ]}
+    >
       <View style={styles.nodeHeader} {...pan.panHandlers}>
         <Text style={styles.nodeTitle} numberOfLines={1}>
-          {node.label ?? kindTitle(node.kind)}
+          {node.label ?? def.title}
         </Text>
         <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={8}>
           <Text style={styles.nodeDelete}>✕</Text>
@@ -153,7 +179,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       </View>
 
       {inputs.map(port => {
-        const p = portPosition(node, port.id);
+        const p = portPosition(node, port.id, def);
         return (
           <TouchableOpacity
             key={port.id}
@@ -187,15 +213,16 @@ const NodeView: React.FC<NodeViewProps> = ({
 interface EdgeViewProps {
   edge: GraphEdge;
   nodes: GraphNode[];
+  defOf: (kind: string) => NodeKindDef;
   onDelete: (id: string) => void;
 }
 
-const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, onDelete }) => {
+const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => {
   const from = nodes.find(n => n.id === edge.from);
   const to = nodes.find(n => n.id === edge.to);
   if (!from || !to) return null;
-  const p1 = portPosition(from, 'out');
-  const p2 = portPosition(to, edge.toPort);
+  const p1 = portPosition(from, 'out', defOf(from.kind));
+  const p2 = portPosition(to, edge.toPort, defOf(to.kind));
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
   const len = Math.hypot(dx, dy);
@@ -232,6 +259,8 @@ interface GraphEditorProps {
 const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   const [graph, setGraph] = useState<GraphSchema>(initial);
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [typeDraft, setTypeDraft] = useState<{ kind: string; title: string; expression: string } | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const graphRef = useRef(graph);
   graphRef.current = graph;
@@ -260,13 +289,87 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
 
   const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
 
+  const defOf = (kind: string): NodeKindDef =>
+    defForGraph(graph, kind) ?? FALLBACK_DEF(kind);
+
+  const allTypeDefs: NodeKindDef[] = [
+    ...Object.values(NODE_REGISTRY),
+    ...(graph.customTypes ?? []),
+  ];
+
   const commit = (next: GraphSchema) => {
     setGraph(next);
     onCommit(next);
   };
 
+  const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? null;
+  const selectedDef = selectedNode ? defOf(selectedNode.kind) : null;
+  const isCustomType = (kind: string) =>
+    (graph.customTypes ?? []).some(t => t.kind === kind);
+
+  const defaultExpressionFor = (def: NodeKindDef): string => {
+    switch (def.kind) {
+      case 'add': return 'a + b';
+      case 'subtract': return 'a - b';
+      case 'multiply': return 'a * b';
+      case 'divide': return 'a / b';
+      case 'const': return 'value';
+      case 'output': return 'v';
+      default: return def.inputs.map(p => p.id).join(' + ') || '0';
+    }
+  };
+
+  const duplicateAsCustomType = () => {
+    if (!selectedDef) return;
+    const kind = `custom_${uuid().slice(0, 8)}`;
+    setTypeDraft({
+      kind,
+      title: `${selectedDef.title} copy`,
+      expression: selectedDef.expression ?? defaultExpressionFor(selectedDef),
+    });
+  };
+
+  const saveTypeDraft = () => {
+    if (!typeDraft || !selectedDef) return;
+    if (!typeDraft.title.trim()) {
+      Alert.alert('Missing name', 'Give the node type a name');
+      return;
+    }
+    // Validate the expression against the type's own inputs/params
+    const scope: Record<string, number> = {};
+    selectedDef.inputs.forEach(p => { scope[p.id] = 1; });
+    selectedDef.params?.forEach(p => { scope[p.id] = Number(p.default ?? 0) || 1; });
+    try {
+      evalExpression(typeDraft.expression, scope);
+    } catch (e) {
+      Alert.alert('Invalid expression', e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const newType: NodeKindDef = {
+      kind: typeDraft.kind,
+      title: typeDraft.title.trim(),
+      family: 'custom',
+      inputs: selectedDef.inputs.map(p => ({ ...p })),
+      hasOutput: selectedDef.hasOutput,
+      ...(selectedDef.params ? { params: selectedDef.params.map(p => ({ ...p })) } : {}),
+      expression: typeDraft.expression,
+    };
+    commit({ ...graph, customTypes: [...(graph.customTypes ?? []), newType] });
+    setTypeDraft(null);
+    Alert.alert('Saved', `"${newType.title}" is now in the toolbar`);
+  };
+
+  const updateCustomType = (kind: string, updates: Partial<NodeKindDef>) => {
+    commit({
+      ...graph,
+      customTypes: (graph.customTypes ?? []).map(t =>
+        t.kind === kind ? { ...t, ...updates } : t
+      ),
+    });
+  };
+
   const addNode = (kind: string) => {
-    const def = nodeKindDef(kind);
+    const def = defOf(kind);
     const offset = (graph.nodes.length % 6) * 36;
     const defaultParams = def?.params
       ? Object.fromEntries(def.params.map(p => [p.id, p.default]))
@@ -335,10 +438,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     <View style={styles.editorContainer}>
       <View style={styles.toolbar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          {Object.values(NODE_REGISTRY).map(def => (
+          {allTypeDefs.map(def => (
             <TouchableOpacity
               key={def.kind}
-              style={styles.toolBtn}
+              style={[styles.toolBtn, def.family === 'custom' && styles.toolBtnCustom]}
               onPress={() => addNode(def.kind)}
             >
               <Text style={styles.toolBtnText}>+ {def.title}</Text>
@@ -374,16 +477,19 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
           ]}
         >
           {graph.edges.map(e => (
-            <EdgeView key={e.id} edge={e} nodes={graph.nodes} onDelete={deleteEdge} />
+            <EdgeView key={e.id} edge={e} nodes={graph.nodes} defOf={defOf} onDelete={deleteEdge} />
           ))}
           {graph.nodes.map(n => (
             <NodeView
               key={n.id}
               node={n}
+              def={defOf(n.kind)}
               value={evalResult.values[n.id]}
+              selected={selectedNodeId === n.id}
               pendingFrom={pendingFrom}
               onMove={moveNode}
               onMoveEnd={persistPositions}
+              onSelect={id => setSelectedNodeId(id === selectedNodeId ? null : id)}
               onDelete={deleteNode}
               onPortPress={handlePortPress}
               onParamChange={setParam}
@@ -391,6 +497,73 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
           ))}
         </View>
       </View>
+
+      {/* Node inspector */}
+      {selectedNode && selectedDef && (
+        <View style={styles.inspector}>
+          <View style={styles.inspectorHeader}>
+            <Text style={styles.inspectorTitle}>
+              {selectedDef.title} <Text style={styles.inspectorKind}>({selectedNode.kind})</Text>
+            </Text>
+            <TouchableOpacity onPress={() => { setSelectedNodeId(null); setTypeDraft(null); }}>
+              <Text style={styles.inspectorClose}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.inspectorMeta}>
+            {selectedDef.family} · inputs: {selectedDef.inputs.map(p => p.id).join(', ') || 'none'}
+            {selectedDef.params ? ` · params: ${selectedDef.params.map(p => p.id).join(', ')}` : ''}
+          </Text>
+
+          {typeDraft ? (
+            <View>
+              <Text style={styles.inspectorLabel}>Type name</Text>
+              <TextInput
+                style={styles.inspectorInput}
+                value={typeDraft.title}
+                onChangeText={t => setTypeDraft({ ...typeDraft, title: t })}
+              />
+              <Text style={styles.inspectorLabel}>
+                Expression (uses: {[...selectedDef.inputs.map(p => p.id), ...(selectedDef.params ?? []).map(p => p.id)].join(', ') || 'nothing'})
+              </Text>
+              <TextInput
+                style={styles.inspectorInput}
+                value={typeDraft.expression}
+                onChangeText={t => setTypeDraft({ ...typeDraft, expression: t })}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <View style={styles.inspectorButtons}>
+                <TouchableOpacity style={styles.inspectorBtn} onPress={saveTypeDraft}>
+                  <Text style={styles.inspectorBtnText}>Save type</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.inspectorBtn, styles.inspectorBtnSecondary]}
+                  onPress={() => setTypeDraft(null)}
+                >
+                  <Text style={styles.inspectorBtnTextSecondary}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : isCustomType(selectedNode.kind) ? (
+            <View>
+              <Text style={styles.inspectorLabel}>Expression</Text>
+              <TextInput
+                style={styles.inspectorInput}
+                value={selectedDef.expression ?? ''}
+                onChangeText={t => updateCustomType(selectedNode.kind, { expression: t })}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="e.g. a * b + c"
+                placeholderTextColor="#999"
+              />
+            </View>
+          ) : (
+            <TouchableOpacity style={styles.inspectorBtn} onPress={duplicateAsCustomType}>
+              <Text style={styles.inspectorBtnText}>Create editable type from this</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
     </View>
   );
 };
@@ -589,6 +762,9 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     marginRight: 8,
   },
+  toolBtnCustom: {
+    backgroundColor: '#AF52DE',
+  },
   toolBtnText: {
     color: '#fff',
     fontSize: 13,
@@ -639,6 +815,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.15,
     shadowRadius: 2,
     elevation: 2,
+  },
+  nodeSelected: {
+    borderColor: '#007AFF',
+    borderWidth: 2,
   },
   nodeHeader: {
     flexDirection: 'row',
@@ -749,6 +929,82 @@ const styles = StyleSheet.create({
   edgeLine: {
     height: 2,
     backgroundColor: '#8E8E93',
+  },
+  inspector: {
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  inspectorHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  inspectorTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#000',
+  },
+  inspectorKind: {
+    fontSize: 12,
+    fontWeight: '400',
+    color: '#999',
+  },
+  inspectorClose: {
+    fontSize: 14,
+    color: '#999',
+    fontWeight: '700',
+    padding: 4,
+  },
+  inspectorMeta: {
+    fontSize: 11,
+    color: '#666',
+    marginTop: 2,
+    marginBottom: 8,
+  },
+  inspectorLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#666',
+    marginBottom: 4,
+  },
+  inspectorInput: {
+    backgroundColor: '#f0f0f0',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    fontSize: 13,
+    color: '#000',
+    marginBottom: 8,
+    fontFamily: 'Courier New',
+  },
+  inspectorButtons: {
+    flexDirection: 'row',
+  },
+  inspectorBtn: {
+    backgroundColor: '#007AFF',
+    borderRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    alignSelf: 'flex-start',
+    marginRight: 8,
+  },
+  inspectorBtnSecondary: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#007AFF',
+  },
+  inspectorBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  inspectorBtnTextSecondary: {
+    color: '#007AFF',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
 

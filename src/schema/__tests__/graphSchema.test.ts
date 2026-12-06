@@ -1,6 +1,7 @@
 import {
   parseGraphSchema,
   evaluateGraph,
+  evalExpression,
   createStarterGraph,
   GraphSchema,
 } from '../graphSchema';
@@ -140,5 +141,44 @@ describe('evaluateGraph', () => {
     const { values, errors } = evaluateGraph(graph);
     expect(values.n1).toBe(0);
     expect(errors.join('\n')).toMatch(/Unsupported node kind/);
+  });
+
+  it('evaluates custom types from in-document definitions', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      customTypes: [
+        {
+          kind: 'custom_hypot',
+          title: 'Hypotenuse',
+          family: 'custom',
+          inputs: [{ id: 'a' }, { id: 'b' }],
+          hasOutput: true,
+          expression: '(a * a) + (b * b)',
+        },
+      ],
+      nodes: [
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 3 } },
+        { id: 'b', kind: 'const', x: 0, y: 0, params: { value: 4 } },
+        { id: 'h', kind: 'custom_hypot', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 'a', to: 'h', toPort: 'a' },
+        { id: 'e2', from: 'b', to: 'h', toPort: 'b' },
+      ],
+    };
+    const { values, errors } = evaluateGraph(graph);
+    expect(errors).toEqual([]);
+    expect(values.h).toBe(25);
+  });
+});
+
+describe('evalExpression', () => {
+  it('handles precedence and parentheses', () => {
+    expect(evalExpression('a + b * 2', { a: 1, b: 3 })).toBe(7);
+    expect(evalExpression('(a + b) * 2', { a: 1, b: 3 })).toBe(8);
+  });
+
+  it('rejects unknown identifiers', () => {
+    expect(() => evalExpression('a + ghost', { a: 1 })).toThrow(/Unknown name/);
   });
 });

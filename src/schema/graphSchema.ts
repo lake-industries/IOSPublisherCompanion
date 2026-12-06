@@ -15,7 +15,7 @@
  * - ipc-graph@1 documents are accepted and migrated in memory on parse.
  */
 
-export type NodeFamily = 'source' | 'transform' | 'state' | 'sink' | 'config';
+export type NodeFamily = 'source' | 'transform' | 'state' | 'sink' | 'config' | 'custom';
 
 export interface PortDef {
   id: string;
@@ -36,6 +36,11 @@ export interface NodeKindDef {
   inputs: PortDef[];
   hasOutput: boolean;
   params?: ParamDef[];
+  /**
+   * Custom types only: math over input port ids and numeric param ids,
+   * e.g. "a * b + c". Parsed safely (no eval) by evalExpression.
+   */
+  expression?: string;
 }
 
 /** The registry is the single source of truth for what nodes exist. */
@@ -106,6 +111,14 @@ export function nodeKindDef(kind: string): NodeKindDef | undefined {
   return NODE_REGISTRY[kind];
 }
 
+/** Look up a kind, preferring types defined inside the graph document. */
+export function defForGraph(
+  graph: { customTypes?: NodeKindDef[] },
+  kind: string
+): NodeKindDef | undefined {
+  return graph.customTypes?.find(t => t.kind === kind) ?? NODE_REGISTRY[kind];
+}
+
 export function nodeInputPorts(kind: string): PortDef[] {
   return nodeKindDef(kind)?.inputs ?? [];
 }
@@ -143,6 +156,8 @@ export interface GraphEdge {
 export interface GraphSchema {
   format: 'ipc-graph@2';
   features?: GraphFeatures;
+  /** Custom node types defined in-project; extend the built-in registry */
+  customTypes?: NodeKindDef[];
   nodes: GraphNode[];
   edges: GraphEdge[];
 }
@@ -231,6 +246,52 @@ export function parseGraphSchema(code: string): GraphParseResult {
     });
   });
 
+  // Validate customTypes (node type definitions authored in-app)
+  let customTypes: NodeKindDef[] | undefined;
+  if (raw.customTypes !== undefined) {
+    if (!Array.isArray(raw.customTypes)) {
+      errors.push('"customTypes" must be an array');
+    } else {
+      customTypes = [];
+      const seen = new Set<string>(Object.keys(NODE_REGISTRY));
+      (raw.customTypes as unknown[]).forEach((t, i) => {
+        const at = `customTypes[${i}]`;
+        if (!isRecord(t) || typeof t.kind !== 'string' || !t.kind) {
+          errors.push(`${at}.kind is required (string)`);
+          return;
+        }
+        if (seen.has(t.kind)) {
+          errors.push(`${at}.kind "${t.kind}" is already defined`);
+          return;
+        }
+        seen.add(t.kind);
+        if (typeof t.title !== 'string' || !t.title) {
+          errors.push(`${at}.title is required (string)`);
+          return;
+        }
+        if (!Array.isArray(t.inputs)) {
+          errors.push(`${at}.inputs must be an array`);
+          return;
+        }
+        if (t.expression !== undefined && typeof t.expression !== 'string') {
+          errors.push(`${at}.expression must be a string`);
+          return;
+        }
+        customTypes!.push({
+          kind: t.kind,
+          title: t.title,
+          family: 'custom',
+          inputs: (t.inputs as unknown[])
+            .filter((p): p is Record<string, unknown> => isRecord(p) && typeof p.id === 'string')
+            .map(p => ({ id: p.id as string, ...(typeof p.label === 'string' ? { label: p.label } : {}) })),
+          hasOutput: t.hasOutput !== false,
+          ...(Array.isArray(t.params) ? { params: t.params as ParamDef[] } : {}),
+          ...(typeof t.expression === 'string' ? { expression: t.expression } : {}),
+        });
+      });
+    }
+  }
+
   const edgeInputs = new Set<string>();
   const edges: GraphEdge[] = [];
   (raw.edges as unknown[]).forEach((e, i) => {
@@ -252,7 +313,9 @@ export function parseGraphSchema(code: string): GraphParseResult {
       return;
     }
     const toNode = nodes.find(n => n.id === e.to);
-    const def = toNode ? nodeKindDef(toNode.kind) : undefined;
+    const def = toNode
+      ? (customTypes?.find(t => t.kind === toNode.kind) ?? nodeKindDef(toNode.kind))
+      : undefined;
     if (def && !def.inputs.some(p => p.id === e.toPort)) {
       errors.push(
         `${at}.toPort must be one of [${def.inputs.map(p => p.id).join(', ')}] for a ${def.kind} node`
@@ -276,6 +339,7 @@ export function parseGraphSchema(code: string): GraphParseResult {
     schema: {
       format: 'ipc-graph@2',
       ...(isRecord(raw.features) ? { features: raw.features as GraphFeatures } : {}),
+      ...(customTypes && customTypes.length > 0 ? { customTypes } : {}),
       nodes,
       edges,
     },
@@ -287,6 +351,60 @@ export interface GraphEvalResult {
   /** value at each node's output port */
   values: Record<string, number>;
   errors: string[];
+}
+
+/**
+ * Safely evaluate a custom-type math expression (numbers, identifiers,
+ * + - * / and parentheses). No eval(); throws on malformed input or
+ * unknown identifiers.
+ */
+export function evalExpression(expr: string, scope: Record<string, number>): number {
+  const tokens = expr.match(/\d+\.?\d*|[a-zA-Z_]\w*|[+\-*/()]/g) ?? [];
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+
+  function parseExpr(): number {
+    let v = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = next();
+      const r = parseTerm();
+      v = op === '+' ? v + r : v - r;
+    }
+    return v;
+  }
+  function parseTerm(): number {
+    let v = parseFactor();
+    while (peek() === '*' || peek() === '/') {
+      const op = next();
+      const r = parseFactor();
+      v = op === '*' ? v * r : r === 0 ? 0 : v / r;
+    }
+    return v;
+  }
+  function parseFactor(): number {
+    const t = next();
+    if (t === undefined) throw new Error('Unexpected end of expression');
+    if (t === '(') {
+      const v = parseExpr();
+      if (next() !== ')') throw new Error('Missing closing parenthesis');
+      return v;
+    }
+    if (t === '-') return -parseFactor();
+    if (/^\d/.test(t)) return parseFloat(t);
+    if (/^[a-zA-Z_]/.test(t)) {
+      if (!(t in scope)) throw new Error(`Unknown name "${t}"`);
+      return scope[t];
+    }
+    throw new Error(`Unexpected "${t}"`);
+  }
+
+  const result = parseExpr();
+  if (pos < tokens.length) throw new Error(`Unexpected "${peek()}"`);
+  if (typeof result !== 'number' || Number.isNaN(result)) {
+    throw new Error('Expression did not produce a number');
+  }
+  return result;
 }
 
 /**
@@ -344,8 +462,26 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
         // App-level settings node; contributes no value.
         break;
       default: {
-        const msg = `Unsupported node kind "${node.kind}" (treated as 0)`;
-        if (!errors.includes(msg)) errors.push(msg);
+        const def = defForGraph(graph, node.kind);
+        if (def?.expression) {
+          const scope: Record<string, number> = {};
+          def.inputs.forEach(p => {
+            scope[p.id] = inputOf(nodeId, p.id, visiting);
+          });
+          def.params?.forEach(p => {
+            const v = node.params?.[p.id];
+            scope[p.id] = typeof v === 'number' ? v : Number(p.default ?? 0) || 0;
+          });
+          try {
+            result = evalExpression(def.expression, scope);
+          } catch (e) {
+            const msg = `"${node.label ?? node.id}" (${def.title}): ${e instanceof Error ? e.message : String(e)}`;
+            if (!errors.includes(msg)) errors.push(msg);
+          }
+        } else {
+          const msg = `Unsupported node kind "${node.kind}" (treated as 0)`;
+          if (!errors.includes(msg)) errors.push(msg);
+        }
         break;
       }
     }
