@@ -63,6 +63,7 @@ interface NodeViewProps {
   value: number | undefined;
   selected: boolean;
   pendingFrom: string | null;
+  zoom: number;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onSelect: (id: string) => void;
@@ -77,6 +78,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   value,
   selected,
   pendingFrom,
+  zoom,
   onMove,
   onMoveEnd,
   onSelect,
@@ -91,24 +93,23 @@ const NodeView: React.FC<NodeViewProps> = ({
   moveEndRef.current = onMoveEnd;
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
   const pan = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => false,
+      // Taps pass through to ports/inputs; any drag is claimed by the node
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_e, g) =>
+        Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
       onPanResponderGrant: () => {
         start.current = { ...pos.current };
       },
       onPanResponderMove: (_e, g) => {
-        onMove(node.id, start.current.x + g.dx, start.current.y + g.dy);
+        // gestureState deltas are in screen points; canvas is zoomed
+        onMove(node.id, start.current.x + g.dx / zoomRef.current, start.current.y + g.dy / zoomRef.current);
       },
-      onPanResponderRelease: (_e, g) => {
-        moveEndRef.current();
-        // A tap (no meaningful drag) on the header selects the node
-        if (Math.abs(g.dx) < 5 && Math.abs(g.dy) < 5) {
-          selectRef.current(node.id);
-        }
-      },
+      onPanResponderRelease: () => moveEndRef.current(),
       onPanResponderTerminate: () => moveEndRef.current(),
     })
   ).current;
@@ -120,20 +121,25 @@ const NodeView: React.FC<NodeViewProps> = ({
 
   return (
     <View
+      {...pan.panHandlers}
       style={[
         styles.node,
         { left: node.x, top: node.y, height: h, width: NODE_W },
         selected && styles.nodeSelected,
       ]}
     >
-      <View style={styles.nodeHeader} {...pan.panHandlers}>
+      <TouchableOpacity
+        style={styles.nodeHeader}
+        activeOpacity={0.7}
+        onPress={() => selectRef.current(node.id)}
+      >
         <Text style={styles.nodeTitle} numberOfLines={1}>
           {node.label ?? def.title}
         </Text>
         <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={8}>
           <Text style={styles.nodeDelete}>✕</Text>
         </TouchableOpacity>
-      </View>
+      </TouchableOpacity>
 
       <View style={styles.nodeBody}>
         {params.map(p => (
@@ -183,10 +189,11 @@ const NodeView: React.FC<NodeViewProps> = ({
         return (
           <TouchableOpacity
             key={port.id}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             style={[
               styles.port,
               styles.portIn,
-              { left: p.x - node.x - 7, top: p.y - node.y - 7 },
+              { left: p.x - node.x - 9, top: p.y - node.y - 9 },
               pendingFrom != null && styles.portArmed,
             ]}
             onPress={() => onPortPress(node.id, port.id, 'in')}
@@ -197,10 +204,11 @@ const NodeView: React.FC<NodeViewProps> = ({
       })}
       {hasOutput && (
         <TouchableOpacity
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           style={[
             styles.port,
             styles.portOut,
-            { left: NODE_W - 7, top: h / 2 - 7 },
+            { left: NODE_W - 9, top: h / 2 - 9 },
             pendingFrom === node.id && styles.portActive,
           ]}
           onPress={() => onPortPress(node.id, 'out', 'out')}
@@ -262,11 +270,42 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [typeDraft, setTypeDraft] = useState<{ kind: string; title: string; expression: string } | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
   const graphRef = useRef(graph);
   graphRef.current = graph;
   const offsetRef = useRef(offset);
   offsetRef.current = offset;
   const panStart = useRef({ x: 0, y: 0 });
+  const momentum = useRef<number | null>(null);
+
+  const clampX = (x: number) => Math.min(400, Math.max(-CANVAS_W, x));
+  const clampY = (y: number) => Math.min(400, Math.max(-CANVAS_H, y));
+
+  const stopMomentum = () => {
+    if (momentum.current != null) {
+      cancelAnimationFrame(momentum.current);
+      momentum.current = null;
+    }
+  };
+
+  const startMomentum = (vx: number, vy: number) => {
+    stopMomentum();
+    // gestureState velocity is screen points/ms; scale to per-frame
+    let dx = vx * 16;
+    let dy = vy * 16;
+    const step = () => {
+      if (Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) {
+        momentum.current = null;
+        return;
+      }
+      const cur = offsetRef.current;
+      setOffset({ x: clampX(cur.x + dx), y: clampY(cur.y + dy) });
+      dx *= 0.94;
+      dy *= 0.94;
+      momentum.current = requestAnimationFrame(step);
+    };
+    momentum.current = requestAnimationFrame(step);
+  };
 
   // Canvas panning lives here instead of ScrollViews so that node drags
   // (claimed on touch-start by the node header) are never stolen mid-gesture,
@@ -276,13 +315,17 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
       onMoveShouldSetPanResponder: (_e, g) =>
         Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
       onPanResponderGrant: () => {
+        stopMomentum();
         panStart.current = { ...offsetRef.current };
       },
       onPanResponderMove: (_e, g) => {
         setOffset({
-          x: Math.min(400, Math.max(-CANVAS_W, panStart.current.x + g.dx)),
-          y: Math.min(400, Math.max(-CANVAS_H, panStart.current.y + g.dy)),
+          x: clampX(panStart.current.x + g.dx),
+          y: clampY(panStart.current.y + g.dy),
         });
+      },
+      onPanResponderRelease: (_e, g) => {
+        startMomentum(g.vx, g.vy);
       },
     })
   ).current;
@@ -472,7 +515,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
             {
               width: CANVAS_W,
               height: CANVAS_H,
-              transform: [{ translateX: offset.x }, { translateY: offset.y }],
+              transform: [
+                { translateX: offset.x },
+                { translateY: offset.y },
+                { scale: zoom },
+              ],
             },
           ]}
         >
@@ -493,8 +540,28 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
               onDelete={deleteNode}
               onPortPress={handlePortPress}
               onParamChange={setParam}
+              zoom={zoom}
             />
           ))}
+        </View>
+
+        {/* Zoom controls */}
+        <View style={styles.zoomControls}>
+          <TouchableOpacity
+            style={styles.zoomBtn}
+            onPress={() => setZoom(z => Math.min(2, Math.round((z + 0.25) * 100) / 100))}
+          >
+            <Text style={styles.zoomBtnText}>+</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.zoomBtn} onPress={() => setZoom(1)}>
+            <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.zoomBtn}
+            onPress={() => setZoom(z => Math.max(0.4, Math.round((z - 0.25) * 100) / 100))}
+          >
+            <Text style={styles.zoomBtnText}>−</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -801,6 +868,29 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: '#e8e8e8',
   },
+  zoomControls: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  zoomBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  zoomBtnText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  zoomPct: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '600',
+  },
   canvas: {
     backgroundColor: '#fafafa',
   },
@@ -890,9 +980,9 @@ const styles = StyleSheet.create({
   },
   port: {
     position: 'absolute',
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     borderWidth: 2,
     justifyContent: 'center',
     alignItems: 'center',
