@@ -41,6 +41,12 @@ export interface NodeKindDef {
    * e.g. "a * b + c". Parsed safely (no eval) by evalExpression.
    */
   expression?: string;
+  /**
+   * Swift snippet used when exporting the graph to SwiftUI. Read-only for
+   * built-in kinds; editable on custom types so "how this node compiles"
+   * is visible and user-controlled.
+   */
+  swift?: string;
 }
 
 /** The registry is the single source of truth for what nodes exist. */
@@ -52,6 +58,7 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     inputs: [],
     hasOutput: true,
     params: [{ id: 'value', type: 'number', label: 'Value', default: 0 }],
+    swift: 'value',
   },
   add: {
     kind: 'add',
@@ -59,6 +66,7 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     family: 'transform',
     inputs: [{ id: 'a' }, { id: 'b' }],
     hasOutput: true,
+    swift: 'a + b',
   },
   subtract: {
     kind: 'subtract',
@@ -66,6 +74,7 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     family: 'transform',
     inputs: [{ id: 'a' }, { id: 'b' }],
     hasOutput: true,
+    swift: 'a - b',
   },
   multiply: {
     kind: 'multiply',
@@ -73,6 +82,7 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     family: 'transform',
     inputs: [{ id: 'a' }, { id: 'b' }],
     hasOutput: true,
+    swift: 'a * b',
   },
   divide: {
     kind: 'divide',
@@ -80,6 +90,7 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     family: 'transform',
     inputs: [{ id: 'a' }, { id: 'b' }],
     hasOutput: true,
+    swift: 'b == 0 ? 0 : a / b',
   },
   output: {
     kind: 'output',
@@ -287,6 +298,7 @@ export function parseGraphSchema(code: string): GraphParseResult {
           hasOutput: t.hasOutput !== false,
           ...(Array.isArray(t.params) ? { params: t.params as ParamDef[] } : {}),
           ...(typeof t.expression === 'string' ? { expression: t.expression } : {}),
+          ...(typeof t.swift === 'string' ? { swift: t.swift } : {}),
         });
       });
     }

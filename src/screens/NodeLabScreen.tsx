@@ -99,9 +99,10 @@ const NodeView: React.FC<NodeViewProps> = ({
 
   const pan = useRef(
     PanResponder.create({
-      // A selected node claims touches immediately (deterministic drag);
-      // child ports/inputs still win because they're asked first (bubble).
-      onStartShouldSetPanResponder: () => selectedRef.current,
+      // Taps pass through to ports, inputs, and params. A selected node
+      // claims drags on move (it's asked before the canvas, so drags that
+      // start on it move the node; drags on empty canvas pan).
+      onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_e, g) =>
         selectedRef.current && (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
       onPanResponderGrant: () => {
@@ -261,7 +262,7 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
 interface GraphEditorProps {
   initial: GraphSchema;
   onCommit: (graph: GraphSchema) => void;
-  onEditType: () => void;
+  onEditType: (kind: string) => void;
 }
 
 const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType }) => {
@@ -565,7 +566,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
             placeholderTextColor="#999"
           />
 
-          <TouchableOpacity style={styles.inspectorBtn} onPress={onEditType}>
+          <TouchableOpacity
+            style={styles.inspectorBtn}
+            onPress={() => onEditType(selectedNode.kind)}
+          >
             <Text style={styles.inspectorBtnText}>Open in Type Editor</Text>
           </TouchableOpacity>
         </View>
@@ -659,7 +663,12 @@ const NodeLabScreen: React.FC<NavigationProps> = ({ navigation }) => {
           onCommit={graph =>
             updateProject(selectedProject.id, { code: JSON.stringify(graph, null, 2) })
           }
-          onEditType={() => navigation.navigate('TypesTab')}
+          onEditType={kind =>
+            navigation.navigate('TypesTab', {
+              screen: 'TypesMain',
+              params: { editKind: kind, projectId: selectedProject.id },
+            })
+          }
         />
       )}
     </View>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -32,6 +32,7 @@ const newTypeDraft = (): NodeKindDef => ({
   hasOutput: true,
   params: [],
   expression: 'a + b',
+  swift: 'a + b',
 });
 
 const PARAM_TYPES: Array<ParamDef['type']> = ['number', 'string', 'boolean'];
@@ -210,6 +211,18 @@ const TypeForm: React.FC<TypeFormProps> = ({ draft, onChange, onSave, onDelete, 
         </>
       )}
 
+      <Text style={styles.formLabel}>Swift (used when exporting to Xcode later)</Text>
+      <TextInput
+        style={[styles.input, styles.expressionInput, styles.swiftInput]}
+        value={draft.swift ?? ''}
+        onChangeText={t => onChange({ ...draft, swift: t })}
+        autoCapitalize="none"
+        autoCorrect={false}
+        multiline
+        placeholder="e.g. a * b + c"
+        placeholderTextColor="#999"
+      />
+
       <View style={styles.formButtons}>
         <TouchableOpacity style={styles.saveBtn} onPress={onSave}>
           <Text style={styles.saveBtnText}>Save type</Text>
@@ -227,17 +240,48 @@ const TypeForm: React.FC<TypeFormProps> = ({ draft, onChange, onSave, onDelete, 
   );
 };
 
-const TypeEditorScreen: React.FC<NavigationProps> = () => {
+const TypeEditorScreen: React.FC<NavigationProps> = ({ route }) => {
   const { projects, updateProject } = useProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [draft, setDraft] = useState<NodeKindDef | null>(null);
   const [draftIsNew, setDraftIsNew] = useState(false);
+  const handledDeepLink = useRef<string | null>(null);
 
   const selectedProject = projects.find(p => p.id === selectedProjectId)
     ?? (projects.length > 0 ? projects[0] : undefined);
   const parsed = selectedProject ? parseGraphSchema(selectedProject.code ?? '') : null;
   const graph: GraphSchema | null = parsed?.schema ?? null;
   const customTypes = graph?.customTypes ?? [];
+
+  // Deep link from the Node Lab inspector: open a specific type directly
+  useEffect(() => {
+    const params = route?.params as { editKind?: string; projectId?: string } | undefined;
+    if (!params?.editKind || !graph || !selectedProject) return;
+    const linkKey = `${selectedProject.id}:${params.editKind}`;
+    if (handledDeepLink.current === linkKey) return;
+    handledDeepLink.current = linkKey;
+
+    if (params.projectId && params.projectId !== selectedProject.id) {
+      setSelectedProjectId(params.projectId);
+      return; // re-render with the right project, then open the type
+    }
+    const custom = (graph.customTypes ?? []).find(t => t.kind === params.editKind);
+    if (custom) {
+      setDraft(JSON.parse(JSON.stringify(custom)));
+      setDraftIsNew(false);
+      return;
+    }
+    const builtin = NODE_REGISTRY[params.editKind];
+    if (builtin) {
+      setDraft({
+        ...JSON.parse(JSON.stringify(builtin)),
+        kind: `custom_${uuid().slice(0, 8)}`,
+        title: `${builtin.title} copy`,
+        family: 'custom',
+      });
+      setDraftIsNew(true);
+    }
+  }, [route?.params, graph, selectedProject]);
 
   const persistTypes = (types: NodeKindDef[]) => {
     if (!graph || !selectedProject) return;
@@ -515,6 +559,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   expressionInput: { fontFamily: 'Courier New' },
+  swiftInput: { minHeight: 72, textAlignVertical: 'top' },
   rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
