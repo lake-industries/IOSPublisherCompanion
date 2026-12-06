@@ -1,0 +1,677 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  StyleSheet,
+  Alert,
+  PanResponder,
+  Pressable,
+} from 'react-native';
+import { useProjects } from '../context/ProjectContext';
+import { NavigationProps } from '../types';
+import {
+  GraphSchema,
+  GraphNode,
+  GraphEdge,
+  NodeKind,
+  InputPort,
+  parseGraphSchema,
+  createStarterGraph,
+  evaluateGraph,
+  nodeInputPorts,
+} from '../schema/graphSchema';
+import { uuid } from '../utils/uuid';
+
+const CANVAS_W = 2400;
+const CANVAS_H = 1600;
+const NODE_W = 132;
+
+function portPosition(node: GraphNode, port: 'out' | InputPort): { x: number; y: number } {
+  if (port === 'out') {
+    return { x: node.x + NODE_W, y: node.y + nodeHeight(node.kind) / 2 };
+  }
+  const ports = nodeInputPorts(node.kind);
+  const idx = ports.indexOf(port);
+  const spacing = nodeHeight(node.kind) / (ports.length + 1);
+  return { x: node.x, y: node.y + spacing * (idx + 1) };
+}
+
+function nodeHeight(kind: NodeKind): number {
+  switch (kind) {
+    case 'add':
+    case 'subtract':
+      return 96;
+    case 'const':
+    case 'output':
+    default:
+      return 72;
+  }
+}
+
+function kindTitle(kind: NodeKind): string {
+  switch (kind) {
+    case 'const': return 'Const';
+    case 'add': return 'Add';
+    case 'subtract': return 'Subtract';
+    case 'output': return 'Output';
+  }
+}
+
+interface NodeViewProps {
+  node: GraphNode;
+  value: number | undefined;
+  pendingFrom: string | null;
+  onMove: (id: string, x: number, y: number) => void;
+  onMoveEnd: () => void;
+  onDelete: (id: string) => void;
+  onPortPress: (nodeId: string, port: 'out' | InputPort, dir: 'in' | 'out') => void;
+  onConstChange: (id: string, value: number) => void;
+}
+
+const NodeView: React.FC<NodeViewProps> = ({
+  node,
+  value,
+  pendingFrom,
+  onMove,
+  onMoveEnd,
+  onDelete,
+  onPortPress,
+  onConstChange,
+}) => {
+  const pos = useRef({ x: node.x, y: node.y });
+  pos.current = { x: node.x, y: node.y };
+  const start = useRef({ x: 0, y: 0 });
+  const moveEndRef = useRef(onMoveEnd);
+  moveEndRef.current = onMoveEnd;
+
+  const pan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        start.current = { ...pos.current };
+      },
+      onPanResponderMove: (_e, g) => {
+        onMove(node.id, start.current.x + g.dx, start.current.y + g.dy);
+      },
+      onPanResponderRelease: () => moveEndRef.current(),
+      onPanResponderTerminate: () => moveEndRef.current(),
+    })
+  ).current;
+
+  const inputs = nodeInputPorts(node.kind);
+  const h = nodeHeight(node.kind);
+
+  return (
+    <View style={[styles.node, { left: node.x, top: node.y, height: h, width: NODE_W }]}>
+      <View style={styles.nodeHeader} {...pan.panHandlers}>
+        <Text style={styles.nodeTitle} numberOfLines={1}>
+          {node.label ?? kindTitle(node.kind)}
+        </Text>
+        <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={8}>
+          <Text style={styles.nodeDelete}>✕</Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.nodeBody}>
+        {node.kind === 'const' && (
+          <TextInput
+            style={styles.constInput}
+            keyboardType="numbers-and-punctuation"
+            value={String(node.value ?? 0)}
+            onChangeText={t => onConstChange(node.id, parseFloat(t) || 0)}
+          />
+        )}
+        {node.kind === 'output' && (
+          <Text style={styles.outputValue}>{value !== undefined ? String(value) : '—'}</Text>
+        )}
+        {(node.kind === 'add' || node.kind === 'subtract') && (
+          <Text style={styles.opSymbol}>{node.kind === 'add' ? 'a + b' : 'a − b'}</Text>
+        )}
+      </View>
+
+      {inputs.map(port => {
+        const p = portPosition(node, port);
+        return (
+          <TouchableOpacity
+            key={port}
+            style={[
+              styles.port,
+              styles.portIn,
+              { left: p.x - node.x - 7, top: p.y - node.y - 7 },
+              pendingFrom != null && styles.portArmed,
+            ]}
+            onPress={() => onPortPress(node.id, port, 'in')}
+          >
+            <Text style={styles.portLabel}>{port}</Text>
+          </TouchableOpacity>
+        );
+      })}
+      {node.kind !== 'output' && (
+        <TouchableOpacity
+          style={[
+            styles.port,
+            styles.portOut,
+            { left: NODE_W - 7, top: h / 2 - 7 },
+            pendingFrom === node.id && styles.portActive,
+          ]}
+          onPress={() => onPortPress(node.id, 'out', 'out')}
+        />
+      )}
+    </View>
+  );
+};
+
+interface EdgeViewProps {
+  edge: GraphEdge;
+  nodes: GraphNode[];
+  onDelete: (id: string) => void;
+}
+
+const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, onDelete }) => {
+  const from = nodes.find(n => n.id === edge.from);
+  const to = nodes.find(n => n.id === edge.to);
+  if (!from || !to) return null;
+  const p1 = portPosition(from, 'out');
+  const p2 = portPosition(to, edge.toPort);
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  const angle = Math.atan2(dy, dx);
+
+  return (
+    <Pressable
+      style={[
+        styles.edgeHitbox,
+        {
+          left: p1.x,
+          top: p1.y - 8,
+          width: len,
+          transform: [{ rotateZ: `${angle}rad` }],
+        },
+      ]}
+      onPress={() =>
+        Alert.alert('Connection', 'Delete this wire?', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Delete', style: 'destructive', onPress: () => onDelete(edge.id) },
+        ])
+      }
+    >
+      <View style={styles.edgeLine} />
+    </Pressable>
+  );
+};
+
+interface GraphEditorProps {
+  initial: GraphSchema;
+  onCommit: (graph: GraphSchema) => void;
+}
+
+const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
+  const [graph, setGraph] = useState<GraphSchema>(initial);
+  const [pendingFrom, setPendingFrom] = useState<string | null>(null);
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+
+  const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
+
+  const commit = (next: GraphSchema) => {
+    setGraph(next);
+    onCommit(next);
+  };
+
+  const addNode = (kind: NodeKind) => {
+    const offset = (graph.nodes.length % 6) * 36;
+    const node: GraphNode = {
+      id: uuid().slice(0, 8),
+      kind,
+      x: 120 + offset,
+      y: 120 + offset,
+      ...(kind === 'const' ? { value: 0 } : {}),
+    };
+    commit({ ...graph, nodes: [...graph.nodes, node] });
+  };
+
+  const moveNode = (id: string, x: number, y: number) => {
+    setGraph(prev => ({
+      ...prev,
+      nodes: prev.nodes.map(n => (n.id === id ? { ...n, x, y } : n)),
+    }));
+  };
+
+  const persistPositions = () => {
+    onCommit(graphRef.current);
+  };
+
+  const deleteNode = (id: string) => {
+    commit({
+      ...graph,
+      nodes: graph.nodes.filter(n => n.id !== id),
+      edges: graph.edges.filter(e => e.from !== id && e.to !== id),
+    });
+  };
+
+  const handlePortPress = (nodeId: string, port: 'out' | InputPort, dir: 'in' | 'out') => {
+    if (dir === 'out') {
+      setPendingFrom(pendingFrom === nodeId ? null : nodeId);
+      return;
+    }
+    if (!pendingFrom) return;
+    if (pendingFrom === nodeId) {
+      setPendingFrom(null);
+      return;
+    }
+    const edges = graph.edges.filter(e => !(e.to === nodeId && e.toPort === port));
+    commit({
+      ...graph,
+      edges: [...edges, { id: uuid().slice(0, 8), from: pendingFrom, to: nodeId, toPort: port }],
+    });
+    setPendingFrom(null);
+  };
+
+  const deleteEdge = (id: string) => {
+    commit({ ...graph, edges: graph.edges.filter(e => e.id !== id) });
+  };
+
+  const setConst = (id: string, value: number) => {
+    commit({
+      ...graph,
+      nodes: graph.nodes.map(n => (n.id === id ? { ...n, value } : n)),
+    });
+  };
+
+  return (
+    <View style={styles.editorContainer}>
+      <View style={styles.toolbar}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('const')}>
+            <Text style={styles.toolBtnText}>+ Const</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('add')}>
+            <Text style={styles.toolBtnText}>+ Add</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('subtract')}>
+            <Text style={styles.toolBtnText}>+ Subtract</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('output')}>
+            <Text style={styles.toolBtnText}>+ Output</Text>
+          </TouchableOpacity>
+          {pendingFrom && (
+            <TouchableOpacity style={styles.cancelBtn} onPress={() => setPendingFrom(null)}>
+              <Text style={styles.cancelBtnText}>Cancel wire</Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
+      </View>
+
+      <Text style={styles.hint}>
+        {pendingFrom
+          ? 'Tap an input port (left dot) to complete the wire'
+          : 'Drag node titles to move · tap a right dot then a left dot to wire · tap a wire to delete'}
+      </Text>
+
+      {evalResult.errors.length > 0 && (
+        <Text style={styles.cycleWarning}>{evalResult.errors.join(' · ')}</Text>
+      )}
+
+      <ScrollView style={styles.canvasOuter}>
+        <ScrollView horizontal bounces={false}>
+          <View style={[styles.canvas, { width: CANVAS_W, height: CANVAS_H }]}>
+            {graph.edges.map(e => (
+              <EdgeView key={e.id} edge={e} nodes={graph.nodes} onDelete={deleteEdge} />
+            ))}
+            {graph.nodes.map(n => (
+              <NodeView
+                key={n.id}
+                node={n}
+                value={evalResult.values[n.id]}
+                pendingFrom={pendingFrom}
+                onMove={moveNode}
+                onMoveEnd={persistPositions}
+                onDelete={deleteNode}
+                onPortPress={handlePortPress}
+                onConstChange={setConst}
+              />
+            ))}
+          </View>
+        </ScrollView>
+      </ScrollView>
+    </View>
+  );
+};
+
+const NodeLabScreen: React.FC<NavigationProps> = () => {
+  const { projects, updateProject } = useProjects();
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+
+  const selectedProject = projects.find(p => p.id === selectedProjectId)
+    ?? (projects.length > 0 ? projects[0] : undefined);
+
+  const parsed = selectedProject ? parseGraphSchema(selectedProject.code ?? '') : null;
+
+  const handleConvert = () => {
+    if (!selectedProject) return;
+    Alert.alert(
+      'Convert to node graph?',
+      `This replaces the current code of "${selectedProject.name}" with a starter node graph.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Convert',
+          onPress: () =>
+            updateProject(selectedProject.id, {
+              code: JSON.stringify(createStarterGraph(), null, 2),
+            }),
+        },
+      ]
+    );
+  };
+
+  if (projects.length === 0) {
+    return (
+      <View style={styles.emptyContainer}>
+        <Text style={styles.emptyText}>No projects available</Text>
+        <Text style={styles.emptySubtext}>Create a project in the Projects tab first</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Node Lab</Text>
+      </View>
+
+      <View style={styles.projectSelector}>
+        <Text style={styles.selectorLabel}>Project:</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          {projects.map(project => (
+            <TouchableOpacity
+              key={project.id}
+              style={[
+                styles.projectOption,
+                selectedProject?.id === project.id && styles.projectOptionActive,
+              ]}
+              onPress={() => setSelectedProjectId(project.id)}
+            >
+              <Text
+                style={[
+                  styles.projectOptionText,
+                  selectedProject?.id === project.id && styles.projectOptionTextActive,
+                ]}
+              >
+                {project.name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+
+      {selectedProject && parsed && !parsed.schema && (
+        <View style={styles.convertContainer}>
+          <Text style={styles.convertText}>
+            "{selectedProject.name}" isn't a node graph yet.
+          </Text>
+          <TouchableOpacity style={styles.convertBtn} onPress={handleConvert}>
+            <Text style={styles.convertBtnText}>Create node graph</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {selectedProject && parsed?.schema && (
+        <GraphEditor
+          key={selectedProject.id}
+          initial={parsed.schema}
+          onCommit={graph =>
+            updateProject(selectedProject.id, { code: JSON.stringify(graph, null, 2) })
+          }
+        />
+      )}
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#f5f5f5',
+  },
+  emptyContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  emptyText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#000',
+    marginBottom: 8,
+  },
+  emptySubtext: {
+    fontSize: 14,
+    color: '#666',
+  },
+  header: {
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 8,
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  headerTitle: {
+    fontSize: 28,
+    fontWeight: 'bold',
+    color: '#000',
+  },
+  projectSelector: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+  },
+  selectorLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#666',
+    marginBottom: 6,
+  },
+  projectOption: {
+    backgroundColor: '#f0f0f0',
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginRight: 8,
+    borderWidth: 1,
+    borderColor: '#ddd',
+  },
+  projectOptionActive: {
+    backgroundColor: '#007AFF',
+    borderColor: '#007AFF',
+  },
+  projectOptionText: {
+    fontSize: 12,
+    color: '#000',
+  },
+  projectOptionTextActive: {
+    color: '#fff',
+    fontWeight: '600',
+  },
+  convertContainer: {
+    alignItems: 'center',
+    paddingVertical: 40,
+  },
+  convertText: {
+    fontSize: 14,
+    color: '#666',
+    marginBottom: 12,
+  },
+  convertBtn: {
+    backgroundColor: '#007AFF',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  convertBtnText: {
+    color: '#fff',
+    fontWeight: '600',
+  },
+  editorContainer: {
+    flex: 1,
+  },
+  toolbar: {
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e0e0e0',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  toolBtn: {
+    backgroundColor: '#007AFF',
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginRight: 8,
+  },
+  toolBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  cancelBtn: {
+    backgroundColor: '#FF3B30',
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginRight: 8,
+  },
+  cancelBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  hint: {
+    fontSize: 11,
+    color: '#999',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    backgroundColor: '#f5f5f5',
+  },
+  cycleWarning: {
+    fontSize: 11,
+    color: '#FF3B30',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    backgroundColor: '#FFF0F0',
+  },
+  canvasOuter: {
+    flex: 1,
+  },
+  canvas: {
+    backgroundColor: '#fafafa',
+  },
+  node: {
+    position: 'absolute',
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#c8c8c8',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.15,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  nodeHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#eef2f7',
+    borderTopLeftRadius: 8,
+    borderTopRightRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  nodeTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#333',
+    flex: 1,
+  },
+  nodeDelete: {
+    fontSize: 11,
+    color: '#999',
+    fontWeight: '700',
+    paddingLeft: 6,
+  },
+  nodeBody: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  constInput: {
+    backgroundColor: '#f0f0f0',
+    borderRadius: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    fontSize: 14,
+    color: '#000',
+  },
+  outputValue: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#007AFF',
+  },
+  opSymbol: {
+    fontSize: 13,
+    color: '#666',
+    textAlign: 'center',
+  },
+  port: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  portIn: {
+    backgroundColor: '#fff',
+    borderColor: '#FF9500',
+  },
+  portOut: {
+    backgroundColor: '#34C759',
+    borderColor: '#248A3D',
+  },
+  portArmed: {
+    backgroundColor: '#FFF3E0',
+    borderColor: '#FF3B30',
+  },
+  portActive: {
+    backgroundColor: '#FF3B30',
+    borderColor: '#C70015',
+  },
+  portLabel: {
+    fontSize: 8,
+    fontWeight: '700',
+    color: '#666',
+    position: 'absolute',
+    left: 16,
+  },
+  edgeHitbox: {
+    position: 'absolute',
+    height: 16,
+    justifyContent: 'center',
+    transformOrigin: 'left center',
+  },
+  edgeLine: {
+    height: 2,
+    backgroundColor: '#8E8E93',
+  },
+});
+
+export default NodeLabScreen;

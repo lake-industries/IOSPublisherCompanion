@@ -9,6 +9,7 @@ import ProjectDetailScreen from './screens/ProjectDetailScreen';
 import CodeEditorScreen from './screens/CodeEditorScreen';
 import PreviewScreen from './screens/PreviewScreen';
 import SimulatorScreen from './screens/SimulatorScreen';
+import NodeLabScreen from './screens/NodeLabScreen';
 import { ProjectProvider } from './context/ProjectContext';
 
 const Tab = createBottomTabNavigator();
@@ -55,6 +56,18 @@ const PreviewStack = () => {
   );
 };
 
+const NodeLabStack = () => {
+  return (
+    <Stack.Navigator>
+      <Stack.Screen
+        name="NodeLabMain"
+        component={NodeLabScreen}
+        options={{ title: 'Node Lab' }}
+      />
+    </Stack.Navigator>
+  );
+};
+
 const SimulatorStack = () => {
   return (
     <Stack.Navigator>
@@ -71,9 +84,14 @@ const RootNavigator = () => {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
-        tabBarLabel: route.name === 'ProjectsTab' ? 'Projects' : route.name === 'CodeEditorTab' ? 'Code' : route.name === 'PreviewTab' ? 'Preview' : 'Simulator',
+        tabBarLabel:
+          route.name === 'ProjectsTab' ? 'Projects'
+          : route.name === 'CodeEditorTab' ? 'Code'
+          : route.name === 'PreviewTab' ? 'Preview'
+          : route.name === 'NodeLabTab' ? 'Nodes'
+          : 'Simulator',
         headerShown: false,
-        tabBarLabelStyle: { fontSize: 12 },
+        tabBarLabelStyle: { fontSize: 11 },
         tabBarStyle: {
           paddingBottom: 5,
           height: 50,
@@ -83,6 +101,7 @@ const RootNavigator = () => {
       <Tab.Screen name="ProjectsTab" component={ProjectsStack} />
       <Tab.Screen name="CodeEditorTab" component={CodeEditorStack} />
       <Tab.Screen name="PreviewTab" component={PreviewStack} />
+      <Tab.Screen name="NodeLabTab" component={NodeLabStack} />
       <Tab.Screen name="SimulatorTab" component={SimulatorStack} />
     </Tab.Navigator>
   );

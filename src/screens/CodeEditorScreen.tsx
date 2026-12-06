@@ -9,7 +9,8 @@ import {
   Keyboard,
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
-import { parseAppSchema, STARTER_SCHEMA } from '../schema/appSchema';
+import { STARTER_SCHEMA } from '../schema/appSchema';
+import { validateProjectCode } from '../schema/projectCode';
 import { NavigationProps } from '../types';
 
 const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
@@ -38,7 +39,7 @@ const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
       return;
     }
 
-    const result = parseAppSchema(code);
+    const result = validateProjectCode(code);
     if (!result.schema) {
       Alert.alert(
         'Invalid app schema',

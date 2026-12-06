@@ -9,16 +9,20 @@ import {
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
 import { parseAppSchema } from '../schema/appSchema';
+import { parseGraphSchema } from '../schema/graphSchema';
+import { detectProjectFormat } from '../schema/projectCode';
 import AppRuntime from '../runtime/AppRuntime';
+import GraphRuntime from '../runtime/GraphRuntime';
 
 interface SessionState {
   id: string;
   selectedProjectId: string | null;
+  fullscreen: boolean;
 }
 
 const SimulatorScreen = () => {
   const [sessions, setSessions] = useState<SessionState[]>([
-    { id: '1', selectedProjectId: null },
+    { id: '1', selectedProjectId: null, fullscreen: false },
   ]);
   const [activeSessionId, setActiveSessionId] = useState('1');
   const { projects } = useProjects();
@@ -33,7 +37,7 @@ const SimulatorScreen = () => {
 
   const addSession = () => {
     const newId = String(Math.max(...sessions.map(s => parseInt(s.id, 10))) + 1);
-    setSessions([...sessions, { id: newId, selectedProjectId: null }]);
+    setSessions([...sessions, { id: newId, selectedProjectId: null, fullscreen: false }]);
     setActiveSessionId(newId);
   };
 
@@ -80,25 +84,26 @@ const SimulatorScreen = () => {
       return null;
     }
 
-    const result = parseAppSchema(selectedProject.code ?? '');
+    const code = selectedProject.code ?? '';
+    const format = detectProjectFormat(code);
 
-    if (!result.schema) {
+    if (format === 'graph') {
+      const result = parseGraphSchema(code);
+      if (!result.schema) {
+        return renderErrors(selectedProject.name, result.errors, 'Node Lab');
+      }
       return (
-        <ScrollView style={styles.errorContent}>
-          <Text style={styles.errorTitle}>Can't run "{selectedProject.name}"</Text>
-          <Text style={styles.errorSubtext}>
-            This project's code isn't a valid app schema. Fix it in the Code Editor tab.
-          </Text>
-          {result.errors.map((err, i) => (
-            <View key={i} style={styles.errorRow}>
-              <Text style={styles.errorBullet}>•</Text>
-              <Text style={styles.errorText}>{err}</Text>
-            </View>
-          ))}
-        </ScrollView>
+        <GraphRuntime
+          key={`${selectedProject.id}:${selectedProject.updatedAt}`}
+          schema={result.schema}
+        />
       );
     }
 
+    const result = parseAppSchema(code);
+    if (!result.schema) {
+      return renderErrors(selectedProject.name, result.errors, 'Code Editor');
+    }
     return (
       <AppRuntime
         key={`${selectedProject.id}:${selectedProject.updatedAt}`}
@@ -106,6 +111,37 @@ const SimulatorScreen = () => {
       />
     );
   };
+
+  const renderErrors = (name: string, errors: string[], fixIn: string) => (
+    <ScrollView style={styles.errorContent}>
+      <Text style={styles.errorTitle}>Can't run "{name}"</Text>
+      <Text style={styles.errorSubtext}>
+        This project's code isn't a valid app schema. Fix it in the {fixIn} tab.
+      </Text>
+      {errors.map((err, i) => (
+        <View key={i} style={styles.errorRow}>
+          <Text style={styles.errorBullet}>•</Text>
+          <Text style={styles.errorText}>{err}</Text>
+        </View>
+      ))}
+    </ScrollView>
+  );
+
+  // Fullscreen mode: run the project as if it were the standalone app,
+  // hiding all companion chrome. Floating chip navigates back.
+  if (currentSession.fullscreen && selectedProject) {
+    return (
+      <View style={styles.fullscreenContainer}>
+        {renderRuntime()}
+        <TouchableOpacity
+          style={styles.exitChip}
+          onPress={() => updateSession({ fullscreen: false })}
+        >
+          <Text style={styles.exitChipText}>✕ Exit</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -160,8 +196,14 @@ const SimulatorScreen = () => {
                 {selectedProject.name}
               </Text>
               <TouchableOpacity
+                style={styles.fullscreenButton}
+                onPress={() => updateSession({ fullscreen: true })}
+              >
+                <Text style={styles.fullscreenButtonText}>⤢ Full</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
                 style={styles.stopButton}
-                onPress={() => updateSession({ selectedProjectId: null })}
+                onPress={() => updateSession({ selectedProjectId: null, fullscreen: false })}
               >
                 <Text style={styles.stopButtonText}>Stop</Text>
               </TouchableOpacity>
@@ -301,6 +343,37 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   stopButtonText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  fullscreenButton: {
+    backgroundColor: '#5856D6',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 5,
+    marginRight: 8,
+  },
+  fullscreenButtonText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  fullscreenContainer: {
+    flex: 1,
+    backgroundColor: '#fff',
+    paddingTop: 54,
+  },
+  exitChip: {
+    position: 'absolute',
+    top: 60,
+    right: 12,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  exitChipText: {
     color: '#fff',
     fontSize: 12,
     fontWeight: '700',
