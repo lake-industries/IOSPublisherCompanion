@@ -95,13 +95,16 @@ const NodeView: React.FC<NodeViewProps> = ({
   selectRef.current = onSelect;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
 
   const pan = useRef(
     PanResponder.create({
-      // Taps pass through to ports/inputs; any drag is claimed by the node
+      // Drag only engages once the node is selected (tap title bar first);
+      // taps pass through to ports, inputs, and the header.
       onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (_e, g) =>
-        Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
+        selectedRef.current && (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
       onPanResponderGrant: () => {
         start.current = { ...pos.current };
       },
@@ -122,24 +125,21 @@ const NodeView: React.FC<NodeViewProps> = ({
   return (
     <View
       {...pan.panHandlers}
+      onTouchEnd={() => selectRef.current(node.id)}
       style={[
         styles.node,
         { left: node.x, top: node.y, height: h, width: NODE_W },
         selected && styles.nodeSelected,
       ]}
     >
-      <TouchableOpacity
-        style={styles.nodeHeader}
-        activeOpacity={0.7}
-        onPress={() => selectRef.current(node.id)}
-      >
+      <View style={styles.nodeHeader}>
         <Text style={styles.nodeTitle} numberOfLines={1}>
           {node.label ?? def.title}
         </Text>
         <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={8}>
           <Text style={styles.nodeDelete}>✕</Text>
         </TouchableOpacity>
-      </TouchableOpacity>
+      </View>
 
       <View style={styles.nodeBody}>
         {params.map(p => (
@@ -268,6 +268,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   const [graph, setGraph] = useState<GraphSchema>(initial);
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const selectedRef = useRef(selectedNodeId);
+  selectedRef.current = selectedNodeId;
   const [typeDraft, setTypeDraft] = useState<{ kind: string; title: string; expression: string } | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -312,8 +314,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   // and background pans move freely in any direction.
   const canvasPan = useRef(
     PanResponder.create({
+      // Panning is disabled while a node is selected (selected nodes own drags)
       onMoveShouldSetPanResponder: (_e, g) =>
-        Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
+        selectedRef.current == null && (Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4),
       onPanResponderGrant: () => {
         stopMomentum();
         panStart.current = { ...offsetRef.current };
@@ -501,7 +504,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
       <Text style={styles.hint}>
         {pendingFrom
           ? 'Tap an input port (left dot) to complete the wire'
-          : 'Drag empty canvas to pan · drag node titles to move · tap a right dot then a left dot to wire · tap a wire to delete'}
+          : selectedNodeId
+            ? 'Node selected — drag it anywhere to move · tap empty canvas to release'
+            : 'Drag canvas to pan · tap any node to select it, then drag it to move'}
       </Text>
 
       {evalResult.errors.length > 0 && (
@@ -522,6 +527,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
               ],
             },
           ]}
+          onTouchEnd={e => {
+            // Tapping empty canvas (not a node/edge child) releases selection
+            if (e.target === e.currentTarget) {
+              setSelectedNodeId(null);
+            }
+          }}
         >
           {graph.edges.map(e => (
             <EdgeView key={e.id} edge={e} nodes={graph.nodes} defOf={defOf} onDelete={deleteEdge} />
@@ -536,7 +547,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
               pendingFrom={pendingFrom}
               onMove={moveNode}
               onMoveEnd={persistPositions}
-              onSelect={id => setSelectedNodeId(id === selectedNodeId ? null : id)}
+              onSelect={id => setSelectedNodeId(id)}
               onDelete={deleteNode}
               onPortPress={handlePortPress}
               onParamChange={setParam}
