@@ -2,6 +2,7 @@ import {
   parseGraphSchema,
   evaluateGraph,
   createStarterGraph,
+  GraphSchema,
 } from '../graphSchema';
 
 describe('parseGraphSchema', () => {
@@ -14,8 +15,8 @@ describe('parseGraphSchema', () => {
 
   it('rejects edges referencing missing nodes', () => {
     const graph = {
-      format: 'ipc-graph@1',
-      nodes: [{ id: 'a', kind: 'const', x: 0, y: 0, value: 1 }],
+      format: 'ipc-graph@2',
+      nodes: [{ id: 'a', kind: 'const', x: 0, y: 0, params: { value: 1 } }],
       edges: [{ id: 'e1', from: 'a', to: 'ghost', toPort: 'v' }],
     };
     const result = parseGraphSchema(JSON.stringify(graph));
@@ -25,10 +26,10 @@ describe('parseGraphSchema', () => {
 
   it('rejects a second wire on the same input port', () => {
     const graph = {
-      format: 'ipc-graph@1',
+      format: 'ipc-graph@2',
       nodes: [
-        { id: 'a', kind: 'const', x: 0, y: 0, value: 1 },
-        { id: 'b', kind: 'const', x: 0, y: 100, value: 2 },
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 1 } },
+        { id: 'b', kind: 'const', x: 0, y: 100, params: { value: 2 } },
         { id: 's', kind: 'add', x: 200, y: 50 },
       ],
       edges: [
@@ -40,25 +41,59 @@ describe('parseGraphSchema', () => {
     expect(result.schema).toBeNull();
     expect(result.errors.join('\n')).toMatch(/already has a connection/);
   });
+
+  it('migrates ipc-graph@1 documents to v2 params', () => {
+    const v1 = JSON.stringify({
+      format: 'ipc-graph@1',
+      nodes: [{ id: 'c1', kind: 'const', x: 10, y: 20, value: 42 }],
+      edges: [],
+    });
+    const result = parseGraphSchema(v1);
+    expect(result.errors).toEqual([]);
+    expect(result.schema?.format).toBe('ipc-graph@2');
+    expect(result.schema?.nodes[0].params).toEqual({ value: 42 });
+  });
+
+  it('accepts unknown node kinds for forward compatibility', () => {
+    const graph = {
+      format: 'ipc-graph@2',
+      nodes: [{ id: 'n1', kind: 'future-osc', x: 0, y: 0 }],
+      edges: [],
+    };
+    const result = parseGraphSchema(JSON.stringify(graph));
+    expect(result.errors).toEqual([]);
+    expect(result.schema?.nodes[0].kind).toBe('future-osc');
+  });
+
+  it('preserves unknown feature blocks', () => {
+    const graph = {
+      format: 'ipc-graph@2',
+      features: { renderLoop: { enabled: true, fps: 30 }, futureFeature: { x: 1 } },
+      nodes: [],
+      edges: [],
+    };
+    const result = parseGraphSchema(JSON.stringify(graph));
+    expect(result.schema?.features).toEqual(graph.features);
+  });
 });
 
 describe('evaluateGraph', () => {
   it('evaluates add and subtract chains', () => {
-    const graph = {
-      format: 'ipc-graph@1' as const,
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
       nodes: [
-        { id: 'a', kind: 'const' as const, x: 0, y: 0, value: 10 },
-        { id: 'b', kind: 'const' as const, x: 0, y: 0, value: 4 },
-        { id: 'sum', kind: 'add' as const, x: 0, y: 0 },
-        { id: 'diff', kind: 'subtract' as const, x: 0, y: 0 },
-        { id: 'out', kind: 'output' as const, x: 0, y: 0 },
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 10 } },
+        { id: 'b', kind: 'const', x: 0, y: 0, params: { value: 4 } },
+        { id: 'sum', kind: 'add', x: 0, y: 0 },
+        { id: 'diff', kind: 'subtract', x: 0, y: 0 },
+        { id: 'out', kind: 'output', x: 0, y: 0 },
       ],
       edges: [
-        { id: 'e1', from: 'a', to: 'sum', toPort: 'a' as const },
-        { id: 'e2', from: 'b', to: 'sum', toPort: 'b' as const },
-        { id: 'e3', from: 'sum', to: 'diff', toPort: 'a' as const },
-        { id: 'e4', from: 'b', to: 'diff', toPort: 'b' as const },
-        { id: 'e5', from: 'diff', to: 'out', toPort: 'v' as const },
+        { id: 'e1', from: 'a', to: 'sum', toPort: 'a' },
+        { id: 'e2', from: 'b', to: 'sum', toPort: 'b' },
+        { id: 'e3', from: 'sum', to: 'diff', toPort: 'a' },
+        { id: 'e4', from: 'b', to: 'diff', toPort: 'b' },
+        { id: 'e5', from: 'diff', to: 'out', toPort: 'v' },
       ],
     };
     const { values, errors } = evaluateGraph(graph);
@@ -68,31 +103,42 @@ describe('evaluateGraph', () => {
   });
 
   it('treats unwired inputs as 0', () => {
-    const graph = {
-      format: 'ipc-graph@1' as const,
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
       nodes: [
-        { id: 'a', kind: 'const' as const, x: 0, y: 0, value: 7 },
-        { id: 's', kind: 'subtract' as const, x: 0, y: 0 },
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 7 } },
+        { id: 's', kind: 'subtract', x: 0, y: 0 },
       ],
-      edges: [{ id: 'e1', from: 'a', to: 's', toPort: 'a' as const }],
+      edges: [{ id: 'e1', from: 'a', to: 's', toPort: 'a' }],
     };
     expect(evaluateGraph(graph).values.s).toBe(7);
   });
 
   it('reports cycles instead of hanging', () => {
-    const graph = {
-      format: 'ipc-graph@1' as const,
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
       nodes: [
-        { id: 'x', kind: 'add' as const, x: 0, y: 0 },
-        { id: 'y', kind: 'add' as const, x: 0, y: 0 },
+        { id: 'x', kind: 'add', x: 0, y: 0 },
+        { id: 'y', kind: 'add', x: 0, y: 0 },
       ],
       edges: [
-        { id: 'e1', from: 'x', to: 'y', toPort: 'a' as const },
-        { id: 'e2', from: 'y', to: 'x', toPort: 'a' as const },
+        { id: 'e1', from: 'x', to: 'y', toPort: 'a' },
+        { id: 'e2', from: 'y', to: 'x', toPort: 'a' },
       ],
     };
     const { errors } = evaluateGraph(graph);
     expect(errors.length).toBeGreaterThan(0);
     expect(errors[0]).toMatch(/Cycle/);
+  });
+
+  it('evaluates unknown kinds to 0 with a notice', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [{ id: 'n1', kind: 'future-osc', x: 0, y: 0 }],
+      edges: [],
+    };
+    const { values, errors } = evaluateGraph(graph);
+    expect(values.n1).toBe(0);
+    expect(errors.join('\n')).toMatch(/Unsupported node kind/);
   });
 });

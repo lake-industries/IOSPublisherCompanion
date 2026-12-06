@@ -16,8 +16,8 @@ import {
   GraphSchema,
   GraphNode,
   GraphEdge,
-  NodeKind,
-  InputPort,
+  NODE_REGISTRY,
+  nodeKindDef,
   parseGraphSchema,
   createStarterGraph,
   evaluateGraph,
@@ -29,35 +29,29 @@ const CANVAS_W = 2400;
 const CANVAS_H = 1600;
 const NODE_W = 132;
 
-function portPosition(node: GraphNode, port: 'out' | InputPort): { x: number; y: number } {
+function portPosition(node: GraphNode, port: 'out' | string): { x: number; y: number } {
   if (port === 'out') {
     return { x: node.x + NODE_W, y: node.y + nodeHeight(node.kind) / 2 };
   }
   const ports = nodeInputPorts(node.kind);
-  const idx = ports.indexOf(port);
-  const spacing = nodeHeight(node.kind) / (ports.length + 1);
+  const idx = Math.max(0, ports.findIndex(p => p.id === port));
+  const spacing = nodeHeight(node.kind) / (Math.max(ports.length, 1) + 1);
   return { x: node.x, y: node.y + spacing * (idx + 1) };
 }
 
-function nodeHeight(kind: NodeKind): number {
-  switch (kind) {
-    case 'add':
-    case 'subtract':
-      return 96;
-    case 'const':
-    case 'output':
-    default:
-      return 72;
-  }
+function nodeHeight(kind: string): number {
+  const def = nodeKindDef(kind);
+  const bodyRows = Math.max(
+    def?.inputs.length ?? 0,
+    def?.params?.length ?? 0,
+    kind === 'output' ? 1 : 0,
+    1
+  );
+  return 46 + bodyRows * 30;
 }
 
-function kindTitle(kind: NodeKind): string {
-  switch (kind) {
-    case 'const': return 'Const';
-    case 'add': return 'Add';
-    case 'subtract': return 'Subtract';
-    case 'output': return 'Output';
-  }
+function kindTitle(kind: string): string {
+  return nodeKindDef(kind)?.title ?? kind;
 }
 
 interface NodeViewProps {
@@ -67,8 +61,8 @@ interface NodeViewProps {
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onDelete: (id: string) => void;
-  onPortPress: (nodeId: string, port: 'out' | InputPort, dir: 'in' | 'out') => void;
-  onConstChange: (id: string, value: number) => void;
+  onPortPress: (nodeId: string, port: 'out' | string, dir: 'in' | 'out') => void;
+  onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
 const NodeView: React.FC<NodeViewProps> = ({
@@ -79,7 +73,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   onMoveEnd,
   onDelete,
   onPortPress,
-  onConstChange,
+  onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
   pos.current = { x: node.x, y: node.y };
@@ -102,7 +96,10 @@ const NodeView: React.FC<NodeViewProps> = ({
     })
   ).current;
 
-  const inputs = nodeInputPorts(node.kind);
+  const def = nodeKindDef(node.kind);
+  const inputs = def?.inputs ?? [];
+  const params = def?.params ?? [];
+  const hasOutput = def ? def.hasOutput : true;
   const h = nodeHeight(node.kind);
 
   return (
@@ -117,14 +114,17 @@ const NodeView: React.FC<NodeViewProps> = ({
       </View>
 
       <View style={styles.nodeBody}>
-        {node.kind === 'const' && (
+        {params.map(p => (
           <TextInput
+            key={p.id}
             style={styles.constInput}
-            keyboardType="numbers-and-punctuation"
-            value={String(node.value ?? 0)}
-            onChangeText={t => onConstChange(node.id, parseFloat(t) || 0)}
+            keyboardType={p.type === 'number' ? 'numbers-and-punctuation' : 'default'}
+            value={String(node.params?.[p.id] ?? p.default)}
+            onChangeText={t =>
+              onParamChange(node.id, p.id, p.type === 'number' ? parseFloat(t) || 0 : t)
+            }
           />
-        )}
+        ))}
         {node.kind === 'output' && (
           <Text style={styles.outputValue}>{value !== undefined ? String(value) : '—'}</Text>
         )}
@@ -134,23 +134,23 @@ const NodeView: React.FC<NodeViewProps> = ({
       </View>
 
       {inputs.map(port => {
-        const p = portPosition(node, port);
+        const p = portPosition(node, port.id);
         return (
           <TouchableOpacity
-            key={port}
+            key={port.id}
             style={[
               styles.port,
               styles.portIn,
               { left: p.x - node.x - 7, top: p.y - node.y - 7 },
               pendingFrom != null && styles.portArmed,
             ]}
-            onPress={() => onPortPress(node.id, port, 'in')}
+            onPress={() => onPortPress(node.id, port.id, 'in')}
           >
-            <Text style={styles.portLabel}>{port}</Text>
+            <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
           </TouchableOpacity>
         );
       })}
-      {node.kind !== 'output' && (
+      {hasOutput && (
         <TouchableOpacity
           style={[
             styles.port,
@@ -246,14 +246,18 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     onCommit(next);
   };
 
-  const addNode = (kind: NodeKind) => {
+  const addNode = (kind: string) => {
+    const def = nodeKindDef(kind);
     const offset = (graph.nodes.length % 6) * 36;
+    const defaultParams = def?.params
+      ? Object.fromEntries(def.params.map(p => [p.id, p.default]))
+      : undefined;
     const node: GraphNode = {
       id: uuid().slice(0, 8),
       kind,
       x: 120 + offset,
       y: 120 + offset,
-      ...(kind === 'const' ? { value: 0 } : {}),
+      ...(defaultParams ? { params: defaultParams } : {}),
     };
     commit({ ...graph, nodes: [...graph.nodes, node] });
   };
@@ -277,7 +281,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     });
   };
 
-  const handlePortPress = (nodeId: string, port: 'out' | InputPort, dir: 'in' | 'out') => {
+  const handlePortPress = (nodeId: string, port: 'out' | string, dir: 'in' | 'out') => {
     if (dir === 'out') {
       setPendingFrom(pendingFrom === nodeId ? null : nodeId);
       return;
@@ -299,10 +303,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     commit({ ...graph, edges: graph.edges.filter(e => e.id !== id) });
   };
 
-  const setConst = (id: string, value: number) => {
+  const setParam = (id: string, paramId: string, value: unknown) => {
     commit({
       ...graph,
-      nodes: graph.nodes.map(n => (n.id === id ? { ...n, value } : n)),
+      nodes: graph.nodes.map(n =>
+        n.id === id ? { ...n, params: { ...n.params, [paramId]: value } } : n
+      ),
     });
   };
 
@@ -310,18 +316,15 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     <View style={styles.editorContainer}>
       <View style={styles.toolbar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('const')}>
-            <Text style={styles.toolBtnText}>+ Const</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('add')}>
-            <Text style={styles.toolBtnText}>+ Add</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('subtract')}>
-            <Text style={styles.toolBtnText}>+ Subtract</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.toolBtn} onPress={() => addNode('output')}>
-            <Text style={styles.toolBtnText}>+ Output</Text>
-          </TouchableOpacity>
+          {Object.values(NODE_REGISTRY).map(def => (
+            <TouchableOpacity
+              key={def.kind}
+              style={styles.toolBtn}
+              onPress={() => addNode(def.kind)}
+            >
+              <Text style={styles.toolBtnText}>+ {def.title}</Text>
+            </TouchableOpacity>
+          ))}
           {pendingFrom && (
             <TouchableOpacity style={styles.cancelBtn} onPress={() => setPendingFrom(null)}>
               <Text style={styles.cancelBtnText}>Cancel wire</Text>
@@ -364,7 +367,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
               onMoveEnd={persistPositions}
               onDelete={deleteNode}
               onPortPress={handlePortPress}
-              onConstChange={setConst}
+              onParamChange={setParam}
             />
           ))}
         </View>

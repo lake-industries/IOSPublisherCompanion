@@ -7,7 +7,12 @@ export type ProjectFormat = 'app' | 'graph';
 export function detectProjectFormat(code: string): ProjectFormat {
   try {
     const raw = JSON.parse(code);
-    if (raw && typeof raw === 'object' && raw.format === 'ipc-graph@1') {
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      typeof raw.format === 'string' &&
+      raw.format.startsWith('ipc-graph@')
+    ) {
       return 'graph';
     }
   } catch {

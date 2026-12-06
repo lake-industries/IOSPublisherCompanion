@@ -1,23 +1,101 @@
 /**
- * Node graph schema format (ipc-graph@1)
+ * Node graph schema format (ipc-graph@2)
  *
  * A visual, node-based program stored in IOSProject.code. Edited without
- * code in the Node Lab tab; executed by GraphRuntime. Node kinds start with
- * basic math (const/add/subtract) and display (output); Swift export comes
- * later as the bridge to real publishing.
+ * code in the Node Lab tab; executed by GraphRuntime.
+ *
+ * Extensibility contract (so future pathways stay open):
+ * - Node kinds are declared in NODE_REGISTRY, not hardcoded across the app.
+ *   Adding oscillator/timer/device-IO/background nodes later means adding a
+ *   registry entry plus an evaluator case — no schema or UI changes.
+ * - Optional subsystems live under `features` (e.g. renderLoop). They are
+ *   off by default; parsers must ignore feature blocks they don't know.
+ * - Unknown node kinds parse without error (forward compatibility with
+ *   graphs written by newer app versions) and evaluate to 0 with a notice.
+ * - ipc-graph@1 documents are accepted and migrated in memory on parse.
  */
 
-export type NodeKind = 'const' | 'add' | 'subtract' | 'output';
-export type InputPort = 'a' | 'b' | 'v';
+export type NodeFamily = 'source' | 'transform' | 'state' | 'sink';
+
+export interface PortDef {
+  id: string;
+  label?: string;
+}
+
+export interface ParamDef {
+  id: string;
+  type: 'number' | 'string' | 'boolean';
+  label: string;
+  default: unknown;
+}
+
+export interface NodeKindDef {
+  kind: string;
+  title: string;
+  family: NodeFamily;
+  inputs: PortDef[];
+  hasOutput: boolean;
+  params?: ParamDef[];
+}
+
+/** The registry is the single source of truth for what nodes exist. */
+export const NODE_REGISTRY: Record<string, NodeKindDef> = {
+  const: {
+    kind: 'const',
+    title: 'Const',
+    family: 'source',
+    inputs: [],
+    hasOutput: true,
+    params: [{ id: 'value', type: 'number', label: 'Value', default: 0 }],
+  },
+  add: {
+    kind: 'add',
+    title: 'Add',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    hasOutput: true,
+  },
+  subtract: {
+    kind: 'subtract',
+    title: 'Subtract',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    hasOutput: true,
+  },
+  output: {
+    kind: 'output',
+    title: 'Output',
+    family: 'sink',
+    inputs: [{ id: 'v', label: 'Value' }],
+    hasOutput: false,
+  },
+};
+
+export function nodeKindDef(kind: string): NodeKindDef | undefined {
+  return NODE_REGISTRY[kind];
+}
+
+export function nodeInputPorts(kind: string): PortDef[] {
+  return nodeKindDef(kind)?.inputs ?? [];
+}
+
+/** Optional subsystems. All default to off; unknown keys are preserved. */
+export interface GraphFeatures {
+  renderLoop?: {
+    enabled: boolean;
+    fps?: number;
+  };
+  [feature: string]: unknown;
+}
 
 export interface GraphNode {
   id: string;
-  kind: NodeKind;
+  kind: string;
   x: number;
   y: number;
-  /** const: the constant number */
-  value?: number;
-  /** display label (used by output nodes) */
+  /** Node parameters (e.g. const value), keyed by ParamDef id */
+  params?: Record<string, unknown>;
+  /** Display label (used by output nodes) */
   label?: string;
 }
 
@@ -28,11 +106,12 @@ export interface GraphEdge {
   /** target node id */
   to: string;
   /** which input port on the target */
-  toPort: InputPort;
+  toPort: string;
 }
 
 export interface GraphSchema {
-  format: 'ipc-graph@1';
+  format: 'ipc-graph@2';
+  features?: GraphFeatures;
   nodes: GraphNode[];
   edges: GraphEdge[];
 }
@@ -40,20 +119,6 @@ export interface GraphSchema {
 export interface GraphParseResult {
   schema: GraphSchema | null;
   errors: string[];
-}
-
-const NODE_KINDS: NodeKind[] = ['const', 'add', 'subtract', 'output'];
-
-export function nodeInputPorts(kind: NodeKind): InputPort[] {
-  switch (kind) {
-    case 'add':
-    case 'subtract':
-      return ['a', 'b'];
-    case 'output':
-      return ['v'];
-    default:
-      return [];
-  }
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -76,8 +141,9 @@ export function parseGraphSchema(code: string): GraphParseResult {
   if (!isRecord(raw)) {
     return { schema: null, errors: ['Graph must be a JSON object'] };
   }
-  if (raw.format !== 'ipc-graph@1') {
-    errors.push('Missing or unknown "format" (expected "ipc-graph@1")');
+  const isV1 = raw.format === 'ipc-graph@1';
+  if (!isV1 && raw.format !== 'ipc-graph@2') {
+    errors.push('Missing or unknown "format" (expected "ipc-graph@2")');
   }
   if (!Array.isArray(raw.nodes)) {
     errors.push('"nodes" must be an array');
@@ -90,6 +156,7 @@ export function parseGraphSchema(code: string): GraphParseResult {
   }
 
   const nodeIds = new Set<string>();
+  const nodes: GraphNode[] = [];
   (raw.nodes as unknown[]).forEach((n, i) => {
     const at = `nodes[${i}]`;
     if (!isRecord(n)) {
@@ -98,20 +165,43 @@ export function parseGraphSchema(code: string): GraphParseResult {
     }
     if (typeof n.id !== 'string' || !n.id) {
       errors.push(`${at}.id is required (string)`);
-    } else if (nodeIds.has(n.id)) {
-      errors.push(`${at}.id "${n.id}" is duplicated`);
-    } else {
-      nodeIds.add(n.id);
+      return;
     }
-    if (typeof n.kind !== 'string' || !NODE_KINDS.includes(n.kind as NodeKind)) {
-      errors.push(`${at}.kind must be one of: ${NODE_KINDS.join(', ')}`);
+    if (nodeIds.has(n.id)) {
+      errors.push(`${at}.id "${n.id}" is duplicated`);
+      return;
+    }
+    if (typeof n.kind !== 'string') {
+      errors.push(`${at}.kind is required (string)`);
+      return;
     }
     if (typeof n.x !== 'number' || typeof n.y !== 'number') {
       errors.push(`${at}.x and .y are required (numbers)`);
+      return;
     }
+    nodeIds.add(n.id);
+
+    // v1 -> v2: {value} becomes {params: {value}}
+    let params: Record<string, unknown> | undefined;
+    if (isRecord(n.params)) {
+      params = { ...n.params };
+    }
+    if (isV1 && typeof n.value === 'number') {
+      params = { ...params, value: n.value };
+    }
+
+    nodes.push({
+      id: n.id,
+      kind: n.kind,
+      x: n.x,
+      y: n.y,
+      ...(params ? { params } : {}),
+      ...(typeof n.label === 'string' ? { label: n.label } : {}),
+    });
   });
 
   const edgeInputs = new Set<string>();
+  const edges: GraphEdge[] = [];
   (raw.edges as unknown[]).forEach((e, i) => {
     const at = `edges[${i}]`;
     if (!isRecord(e)) {
@@ -120,31 +210,46 @@ export function parseGraphSchema(code: string): GraphParseResult {
     }
     if (typeof e.from !== 'string' || !nodeIds.has(e.from)) {
       errors.push(`${at}.from must reference an existing node id`);
+      return;
     }
     if (typeof e.to !== 'string' || !nodeIds.has(e.to)) {
       errors.push(`${at}.to must reference an existing node id`);
+      return;
     }
-    const toNode = (raw.nodes as GraphNode[]).find(n => n.id === e.to);
-    if (toNode && NODE_KINDS.includes(toNode.kind)) {
-      const validPorts = nodeInputPorts(toNode.kind);
-      if (typeof e.toPort !== 'string' || !validPorts.includes(e.toPort as InputPort)) {
-        errors.push(
-          `${at}.toPort must be one of [${validPorts.join(', ')}] for a ${toNode.kind} node`
-        );
-      } else {
-        const inputKey = `${e.to}:${e.toPort}`;
-        if (edgeInputs.has(inputKey)) {
-          errors.push(`${at}: input ${e.to}.${e.toPort} already has a connection`);
-        }
-        edgeInputs.add(inputKey);
-      }
+    if (typeof e.toPort !== 'string' || !e.toPort) {
+      errors.push(`${at}.toPort is required (string)`);
+      return;
     }
+    const toNode = nodes.find(n => n.id === e.to);
+    const def = toNode ? nodeKindDef(toNode.kind) : undefined;
+    if (def && !def.inputs.some(p => p.id === e.toPort)) {
+      errors.push(
+        `${at}.toPort must be one of [${def.inputs.map(p => p.id).join(', ')}] for a ${def.kind} node`
+      );
+      return;
+    }
+    const inputKey = `${e.to}:${e.toPort}`;
+    if (edgeInputs.has(inputKey)) {
+      errors.push(`${at}: input ${e.to}.${e.toPort} already has a connection`);
+      return;
+    }
+    edgeInputs.add(inputKey);
+    edges.push({ id: typeof e.id === 'string' ? e.id : `e${i}`, from: e.from, to: e.to, toPort: e.toPort });
   });
 
   if (errors.length > 0) {
     return { schema: null, errors };
   }
-  return { schema: raw as unknown as GraphSchema, errors: [] };
+
+  return {
+    schema: {
+      format: 'ipc-graph@2',
+      ...(isRecord(raw.features) ? { features: raw.features as GraphFeatures } : {}),
+      nodes,
+      edges,
+    },
+    errors: [],
+  };
 }
 
 export interface GraphEvalResult {
@@ -153,13 +258,18 @@ export interface GraphEvalResult {
   errors: string[];
 }
 
-/** Evaluate all node outputs. Cycle-safe: nodes in a cycle evaluate to 0. */
+/**
+ * Evaluate all node outputs. Cycle-safe: nodes in a cycle evaluate to 0.
+ * Unknown kinds evaluate to 0 with a notice (forward compatibility).
+ * Time-varying sources (osc/timer) are not ticked here; they require the
+ * optional renderLoop feature and will plug into this same function.
+ */
 export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
   const values: Record<string, number> = {};
   const errors: string[] = [];
   const byId = new Map(graph.nodes.map(n => [n.id, n]));
 
-  const inputOf = (nodeId: string, port: InputPort, visiting: Set<string>): number => {
+  const inputOf = (nodeId: string, port: string, visiting: Set<string>): number => {
     const edge = graph.edges.find(e => e.to === nodeId && e.toPort === port);
     if (!edge) return 0;
     return evalNode(edge.from, visiting);
@@ -177,9 +287,11 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
     visiting.add(nodeId);
     let result = 0;
     switch (node.kind) {
-      case 'const':
-        result = typeof node.value === 'number' ? node.value : 0;
+      case 'const': {
+        const v = node.params?.value;
+        result = typeof v === 'number' ? v : 0;
         break;
+      }
       case 'add':
         result = inputOf(nodeId, 'a', visiting) + inputOf(nodeId, 'b', visiting);
         break;
@@ -189,6 +301,11 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
       case 'output':
         result = inputOf(nodeId, 'v', visiting);
         break;
+      default: {
+        const msg = `Unsupported node kind "${node.kind}" (treated as 0)`;
+        if (!errors.includes(msg)) errors.push(msg);
+        break;
+      }
     }
     visiting.delete(nodeId);
     values[nodeId] = result;
@@ -201,10 +318,11 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
 
 export function createStarterGraph(): GraphSchema {
   return {
-    format: 'ipc-graph@1',
+    format: 'ipc-graph@2',
+    features: { renderLoop: { enabled: false } },
     nodes: [
-      { id: 'c1', kind: 'const', x: 80, y: 120, value: 2, label: 'A' },
-      { id: 'c2', kind: 'const', x: 80, y: 280, value: 3, label: 'B' },
+      { id: 'c1', kind: 'const', x: 80, y: 120, params: { value: 2 }, label: 'A' },
+      { id: 'c2', kind: 'const', x: 80, y: 280, params: { value: 3 }, label: 'B' },
       { id: 'op1', kind: 'add', x: 320, y: 190 },
       { id: 'out1', kind: 'output', x: 560, y: 190, label: 'Sum' },
     ],
