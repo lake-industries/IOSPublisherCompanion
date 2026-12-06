@@ -90,6 +90,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   const pan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => false,
       onPanResponderGrant: () => {
         start.current = { ...pos.current };
       },
@@ -212,8 +213,31 @@ interface GraphEditorProps {
 const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   const [graph, setGraph] = useState<GraphSchema>(initial);
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
   const graphRef = useRef(graph);
   graphRef.current = graph;
+  const offsetRef = useRef(offset);
+  offsetRef.current = offset;
+  const panStart = useRef({ x: 0, y: 0 });
+
+  // Canvas panning lives here instead of ScrollViews so that node drags
+  // (claimed on touch-start by the node header) are never stolen mid-gesture,
+  // and background pans move freely in any direction.
+  const canvasPan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_e, g) =>
+        Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
+      onPanResponderGrant: () => {
+        panStart.current = { ...offsetRef.current };
+      },
+      onPanResponderMove: (_e, g) => {
+        setOffset({
+          x: Math.min(400, Math.max(-CANVAS_W, panStart.current.x + g.dx)),
+          y: Math.min(400, Math.max(-CANVAS_H, panStart.current.y + g.dy)),
+        });
+      },
+    })
+  ).current;
 
   const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
 
@@ -309,35 +333,42 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
       <Text style={styles.hint}>
         {pendingFrom
           ? 'Tap an input port (left dot) to complete the wire'
-          : 'Drag node titles to move · tap a right dot then a left dot to wire · tap a wire to delete'}
+          : 'Drag empty canvas to pan · drag node titles to move · tap a right dot then a left dot to wire · tap a wire to delete'}
       </Text>
 
       {evalResult.errors.length > 0 && (
         <Text style={styles.cycleWarning}>{evalResult.errors.join(' · ')}</Text>
       )}
 
-      <ScrollView style={styles.canvasOuter}>
-        <ScrollView horizontal bounces={false}>
-          <View style={[styles.canvas, { width: CANVAS_W, height: CANVAS_H }]}>
-            {graph.edges.map(e => (
-              <EdgeView key={e.id} edge={e} nodes={graph.nodes} onDelete={deleteEdge} />
-            ))}
-            {graph.nodes.map(n => (
-              <NodeView
-                key={n.id}
-                node={n}
-                value={evalResult.values[n.id]}
-                pendingFrom={pendingFrom}
-                onMove={moveNode}
-                onMoveEnd={persistPositions}
-                onDelete={deleteNode}
-                onPortPress={handlePortPress}
-                onConstChange={setConst}
-              />
-            ))}
-          </View>
-        </ScrollView>
-      </ScrollView>
+      <View style={styles.canvasViewport} {...canvasPan.panHandlers}>
+        <View
+          style={[
+            styles.canvas,
+            {
+              width: CANVAS_W,
+              height: CANVAS_H,
+              transform: [{ translateX: offset.x }, { translateY: offset.y }],
+            },
+          ]}
+        >
+          {graph.edges.map(e => (
+            <EdgeView key={e.id} edge={e} nodes={graph.nodes} onDelete={deleteEdge} />
+          ))}
+          {graph.nodes.map(n => (
+            <NodeView
+              key={n.id}
+              node={n}
+              value={evalResult.values[n.id]}
+              pendingFrom={pendingFrom}
+              onMove={moveNode}
+              onMoveEnd={persistPositions}
+              onDelete={deleteNode}
+              onPortPress={handlePortPress}
+              onConstChange={setConst}
+            />
+          ))}
+        </View>
+      </View>
     </View>
   );
 };
@@ -567,8 +598,10 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     backgroundColor: '#FFF0F0',
   },
-  canvasOuter: {
+  canvasViewport: {
     flex: 1,
+    overflow: 'hidden',
+    backgroundColor: '#e8e8e8',
   },
   canvas: {
     backgroundColor: '#fafafa',
