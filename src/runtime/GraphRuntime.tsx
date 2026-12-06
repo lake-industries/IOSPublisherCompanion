@@ -14,35 +14,59 @@ interface GraphRuntimeProps {
 const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
   const { values, errors } = useMemo(() => evaluateGraph(schema), [schema]);
   const outputs = schema.nodes.filter(n => n.kind === 'output');
+  const configNode = schema.nodes.find(n => n.kind === 'config');
+  const layout = String(configNode?.params?.layout ?? 'stack');
+  const appType = String(configNode?.params?.appType ?? 'app');
+  const renderLoopOn = Boolean(configNode?.params?.renderLoop ?? false);
+
+  const renderOutputCard = (o: (typeof outputs)[number], positioned: boolean) => (
+    <View
+      key={o.id}
+      style={[
+        styles.outputCard,
+        positioned && {
+          position: 'absolute',
+          left: Number(o.params?.x ?? 0),
+          top: Number(o.params?.y ?? 0),
+          minWidth: 120,
+        },
+      ]}
+    >
+      <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
+      <Text style={styles.outputValue}>{String(values[o.id] ?? 0)}</Text>
+    </View>
+  );
 
   return (
     <View style={styles.container}>
       <View style={styles.navBar}>
-        <Text style={styles.navTitle}>Graph</Text>
+        <Text style={styles.navTitle}>Graph · {appType}</Text>
       </View>
-      <ScrollView contentContainerStyle={styles.content}>
-        {outputs.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyText}>No output nodes</Text>
-            <Text style={styles.emptySubtext}>
-              Add an Output node in the Node Lab tab to see results here
-            </Text>
-          </View>
-        ) : (
-          outputs.map(o => (
-            <View key={o.id} style={styles.outputCard}>
-              <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
-              <Text style={styles.outputValue}>{String(values[o.id] ?? 0)}</Text>
-            </View>
-          ))
-        )}
+      {outputs.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyText}>No output nodes</Text>
+          <Text style={styles.emptySubtext}>
+            Add an Output node in the Node Lab tab to see results here
+          </Text>
+        </View>
+      ) : layout === 'canvas' ? (
+        <View style={styles.canvasArea}>
+          {outputs.map(o => renderOutputCard(o, true))}
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.content}>
+          {outputs.map(o => renderOutputCard(o, false))}
+        </ScrollView>
+      )}
+      <View style={styles.statusBar}>
         {errors.map((err, i) => (
           <Text key={i} style={styles.errorText}>{err}</Text>
         ))}
         <Text style={styles.hint}>
-          {schema.nodes.length} nodes · {schema.edges.length} wires · edit live in the Node Lab tab
+          {layout} layout{renderLoopOn ? ' · render loop on' : ''} · {schema.nodes.length} nodes ·{' '}
+          {schema.edges.length} wires
         </Text>
-      </ScrollView>
+      </View>
     </View>
   );
 };
@@ -104,12 +128,22 @@ const styles = StyleSheet.create({
   errorText: {
     fontSize: 12,
     color: '#FF3B30',
-    marginTop: 8,
+    marginTop: 4,
+  },
+  canvasArea: {
+    flex: 1,
+    position: 'relative',
+  },
+  statusBar: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#f0f0f0',
   },
   hint: {
     fontSize: 11,
     color: '#999',
-    marginTop: 16,
+    marginTop: 2,
     textAlign: 'center',
   },
 });

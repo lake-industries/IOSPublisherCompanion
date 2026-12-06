@@ -41,13 +41,9 @@ function portPosition(node: GraphNode, port: 'out' | string): { x: number; y: nu
 
 function nodeHeight(kind: string): number {
   const def = nodeKindDef(kind);
-  const bodyRows = Math.max(
-    def?.inputs.length ?? 0,
-    def?.params?.length ?? 0,
-    kind === 'output' ? 1 : 0,
-    1
-  );
-  return 46 + bodyRows * 30;
+  const paramRows = (def?.params?.length ?? 0) + (kind === 'output' ? 1 : 0);
+  const bodyRows = Math.max(def?.inputs.length ?? 0, paramRows, 1);
+  return 42 + bodyRows * 44;
 }
 
 function kindTitle(kind: string): string {
@@ -115,15 +111,33 @@ const NodeView: React.FC<NodeViewProps> = ({
 
       <View style={styles.nodeBody}>
         {params.map(p => (
-          <TextInput
-            key={p.id}
-            style={styles.constInput}
-            keyboardType={p.type === 'number' ? 'numbers-and-punctuation' : 'default'}
-            value={String(node.params?.[p.id] ?? p.default)}
-            onChangeText={t =>
-              onParamChange(node.id, p.id, p.type === 'number' ? parseFloat(t) || 0 : t)
-            }
-          />
+          <View key={p.id} style={styles.paramRow}>
+            <Text style={styles.paramLabel}>{p.label}</Text>
+            {p.type === 'boolean' ? (
+              <TouchableOpacity
+                style={[
+                  styles.boolToggle,
+                  (node.params?.[p.id] ?? p.default) ? styles.boolToggleOn : null,
+                ]}
+                onPress={() =>
+                  onParamChange(node.id, p.id, !(node.params?.[p.id] ?? p.default))
+                }
+              >
+                <Text style={styles.boolToggleText}>
+                  {(node.params?.[p.id] ?? p.default) ? 'ON' : 'OFF'}
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TextInput
+                style={styles.constInput}
+                keyboardType={p.type === 'number' ? 'numbers-and-punctuation' : 'default'}
+                value={String(node.params?.[p.id] ?? p.default)}
+                onChangeText={t =>
+                  onParamChange(node.id, p.id, p.type === 'number' ? parseFloat(t) || 0 : t)
+                }
+              />
+            )}
+          </View>
         ))}
         {node.kind === 'output' && (
           <Text style={styles.outputValue}>{value !== undefined ? String(value) : '—'}</Text>
@@ -660,6 +674,29 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     fontSize: 14,
     color: '#000',
+  },
+  paramRow: {
+    marginBottom: 4,
+  },
+  paramLabel: {
+    fontSize: 9,
+    fontWeight: '600',
+    color: '#999',
+    marginBottom: 2,
+  },
+  boolToggle: {
+    backgroundColor: '#e0e0e0',
+    borderRadius: 4,
+    paddingVertical: 5,
+    alignItems: 'center',
+  },
+  boolToggleOn: {
+    backgroundColor: '#34C759',
+  },
+  boolToggleText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#333',
   },
   outputValue: {
     fontSize: 16,

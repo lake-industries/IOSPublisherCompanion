@@ -15,7 +15,7 @@
  * - ipc-graph@1 documents are accepted and migrated in memory on parse.
  */
 
-export type NodeFamily = 'source' | 'transform' | 'state' | 'sink';
+export type NodeFamily = 'source' | 'transform' | 'state' | 'sink' | 'config';
 
 export interface PortDef {
   id: string;
@@ -82,6 +82,23 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     family: 'sink',
     inputs: [{ id: 'v', label: 'Value' }],
     hasOutput: false,
+    params: [
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+  },
+  config: {
+    kind: 'config',
+    title: 'App Config',
+    family: 'config',
+    inputs: [],
+    hasOutput: false,
+    params: [
+      { id: 'appType', type: 'string', label: 'App type', default: 'app' },
+      { id: 'layout', type: 'string', label: 'Layout (stack | canvas)', default: 'stack' },
+      { id: 'renderLoop', type: 'boolean', label: 'Render loop', default: false },
+      { id: 'fps', type: 'number', label: 'FPS', default: 30 },
+    ],
   },
 };
 
@@ -322,6 +339,9 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
       }
       case 'output':
         result = inputOf(nodeId, 'v', visiting);
+        break;
+      case 'config':
+        // App-level settings node; contributes no value.
         break;
       default: {
         const msg = `Unsupported node kind "${node.kind}" (treated as 0)`;
