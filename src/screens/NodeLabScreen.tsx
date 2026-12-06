@@ -19,7 +19,6 @@ import {
   NodeKindDef,
   NODE_REGISTRY,
   defForGraph,
-  evalExpression,
   parseGraphSchema,
   createStarterGraph,
   evaluateGraph,
@@ -100,9 +99,9 @@ const NodeView: React.FC<NodeViewProps> = ({
 
   const pan = useRef(
     PanResponder.create({
-      // Drag only engages once the node is selected (tap title bar first);
-      // taps pass through to ports, inputs, and the header.
-      onStartShouldSetPanResponder: () => false,
+      // A selected node claims touches immediately (deterministic drag);
+      // child ports/inputs still win because they're asked first (bubble).
+      onStartShouldSetPanResponder: () => selectedRef.current,
       onMoveShouldSetPanResponder: (_e, g) =>
         selectedRef.current && (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
       onPanResponderGrant: () => {
@@ -270,7 +269,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [placingKind, setPlacingKind] = useState<string | null>(null);
-  const [typeDraft, setTypeDraft] = useState<{ kind: string; title: string; expression: string } | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const graphRef = useRef(graph);
@@ -354,69 +352,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
 
   const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? null;
   const selectedDef = selectedNode ? defOf(selectedNode.kind) : null;
-  const isCustomType = (kind: string) =>
-    (graph.customTypes ?? []).some(t => t.kind === kind);
-
-  const defaultExpressionFor = (def: NodeKindDef): string => {
-    switch (def.kind) {
-      case 'add': return 'a + b';
-      case 'subtract': return 'a - b';
-      case 'multiply': return 'a * b';
-      case 'divide': return 'a / b';
-      case 'const': return 'value';
-      case 'output': return 'v';
-      default: return def.inputs.map(p => p.id).join(' + ') || '0';
-    }
-  };
-
-  const duplicateAsCustomType = () => {
-    if (!selectedDef) return;
-    const kind = `custom_${uuid().slice(0, 8)}`;
-    setTypeDraft({
-      kind,
-      title: `${selectedDef.title} copy`,
-      expression: selectedDef.expression ?? defaultExpressionFor(selectedDef),
-    });
-  };
-
-  const saveTypeDraft = () => {
-    if (!typeDraft || !selectedDef) return;
-    if (!typeDraft.title.trim()) {
-      Alert.alert('Missing name', 'Give the node type a name');
-      return;
-    }
-    // Validate the expression against the type's own inputs/params
-    const scope: Record<string, number> = {};
-    selectedDef.inputs.forEach(p => { scope[p.id] = 1; });
-    selectedDef.params?.forEach(p => { scope[p.id] = Number(p.default ?? 0) || 1; });
-    try {
-      evalExpression(typeDraft.expression, scope);
-    } catch (e) {
-      Alert.alert('Invalid expression', e instanceof Error ? e.message : String(e));
-      return;
-    }
-    const newType: NodeKindDef = {
-      kind: typeDraft.kind,
-      title: typeDraft.title.trim(),
-      family: 'custom',
-      inputs: selectedDef.inputs.map(p => ({ ...p })),
-      hasOutput: selectedDef.hasOutput,
-      ...(selectedDef.params ? { params: selectedDef.params.map(p => ({ ...p })) } : {}),
-      expression: typeDraft.expression,
-    };
-    commit({ ...graph, customTypes: [...(graph.customTypes ?? []), newType] });
-    setTypeDraft(null);
-    Alert.alert('Saved', `"${newType.title}" is now in the toolbar`);
-  };
-
-  const updateCustomType = (kind: string, updates: Partial<NodeKindDef>) => {
-    commit({
-      ...graph,
-      customTypes: (graph.customTypes ?? []).map(t =>
-        t.kind === kind ? { ...t, ...updates } : t
-      ),
-    });
-  };
 
   const addNodeAt = (kind: string, x?: number, y?: number) => {
     const def = defOf(kind);
@@ -612,7 +547,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
             <Text style={styles.inspectorTitle}>
               {selectedDef.title} <Text style={styles.inspectorKind}>({selectedNode.kind})</Text>
             </Text>
-            <TouchableOpacity onPress={() => { setSelectedNodeId(null); setTypeDraft(null); }}>
+            <TouchableOpacity onPress={() => setSelectedNodeId(null)}>
               <Text style={styles.inspectorClose}>✕</Text>
             </TouchableOpacity>
           </View>
@@ -630,57 +565,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
             placeholderTextColor="#999"
           />
 
-          {typeDraft ? (
-            <View>
-              <Text style={styles.inspectorLabel}>Type name</Text>
-              <TextInput
-                style={styles.inspectorInput}
-                value={typeDraft.title}
-                onChangeText={t => setTypeDraft({ ...typeDraft, title: t })}
-              />
-              <Text style={styles.inspectorLabel}>
-                Expression (uses: {[...selectedDef.inputs.map(p => p.id), ...(selectedDef.params ?? []).map(p => p.id)].join(', ') || 'nothing'})
-              </Text>
-              <TextInput
-                style={styles.inspectorInput}
-                value={typeDraft.expression}
-                onChangeText={t => setTypeDraft({ ...typeDraft, expression: t })}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-              <View style={styles.inspectorButtons}>
-                <TouchableOpacity style={styles.inspectorBtn} onPress={saveTypeDraft}>
-                  <Text style={styles.inspectorBtnText}>Save type</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.inspectorBtn, styles.inspectorBtnSecondary]}
-                  onPress={() => setTypeDraft(null)}
-                >
-                  <Text style={styles.inspectorBtnTextSecondary}>Cancel</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          ) : isCustomType(selectedNode.kind) ? (
-            <View>
-              <Text style={styles.inspectorLabel}>Expression</Text>
-              <TextInput
-                style={styles.inspectorInput}
-                value={selectedDef.expression ?? ''}
-                onChangeText={t => updateCustomType(selectedNode.kind, { expression: t })}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="e.g. a * b + c"
-                placeholderTextColor="#999"
-              />
-              <TouchableOpacity style={styles.inspectorBtn} onPress={onEditType}>
-                <Text style={styles.inspectorBtnText}>Open in Type Editor</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <TouchableOpacity style={styles.inspectorBtn} onPress={duplicateAsCustomType}>
-              <Text style={styles.inspectorBtnText}>Create editable type from this</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity style={styles.inspectorBtn} onPress={onEditType}>
+            <Text style={styles.inspectorBtnText}>Open in Type Editor</Text>
+          </TouchableOpacity>
         </View>
       )}
     </View>
@@ -1128,9 +1015,6 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     fontFamily: 'Courier New',
   },
-  inspectorButtons: {
-    flexDirection: 'row',
-  },
   inspectorBtn: {
     backgroundColor: '#007AFF',
     borderRadius: 6,
@@ -1139,18 +1023,8 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     marginRight: 8,
   },
-  inspectorBtnSecondary: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#007AFF',
-  },
   inspectorBtnText: {
     color: '#fff',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  inspectorBtnTextSecondary: {
-    color: '#007AFF',
     fontSize: 13,
     fontWeight: '600',
   },
