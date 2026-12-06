@@ -268,8 +268,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   const [graph, setGraph] = useState<GraphSchema>(initial);
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const selectedRef = useRef(selectedNodeId);
-  selectedRef.current = selectedNodeId;
+  const [placingKind, setPlacingKind] = useState<string | null>(null);
   const [typeDraft, setTypeDraft] = useState<{ kind: string; title: string; expression: string } | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -314,9 +313,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
   // and background pans move freely in any direction.
   const canvasPan = useRef(
     PanResponder.create({
-      // Panning is disabled while a node is selected (selected nodes own drags)
+      // Drags that start on a selected node are claimed by the node first
+      // (responder bubble order); drags on empty canvas pan, always.
       onMoveShouldSetPanResponder: (_e, g) =>
-        selectedRef.current == null && (Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4),
+        Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
       onPanResponderGrant: () => {
         stopMomentum();
         panStart.current = { ...offsetRef.current };
@@ -414,17 +414,17 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
     });
   };
 
-  const addNode = (kind: string) => {
+  const addNodeAt = (kind: string, x?: number, y?: number) => {
     const def = defOf(kind);
-    const offset = (graph.nodes.length % 6) * 36;
+    const stagger = (graph.nodes.length % 6) * 36;
     const defaultParams = def?.params
       ? Object.fromEntries(def.params.map(p => [p.id, p.default]))
       : undefined;
     const node: GraphNode = {
       id: uuid().slice(0, 8),
       kind,
-      x: 120 + offset,
-      y: 120 + offset,
+      x: Math.max(0, Math.min(CANVAS_W - NODE_W - 20, x ?? 120 + stagger)),
+      y: Math.max(0, Math.min(CANVAS_H - 100, y ?? 120 + stagger)),
       ...(defaultParams ? { params: defaultParams } : {}),
     };
     commit({ ...graph, nodes: [...graph.nodes, node] });
@@ -487,8 +487,14 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
           {allTypeDefs.map(def => (
             <TouchableOpacity
               key={def.kind}
-              style={[styles.toolBtn, def.family === 'custom' && styles.toolBtnCustom]}
-              onPress={() => addNode(def.kind)}
+              style={[
+                styles.toolBtn,
+                def.family === 'custom' && styles.toolBtnCustom,
+                placingKind === def.kind && styles.toolBtnArmed,
+              ]}
+              onPress={() =>
+                setPlacingKind(placingKind === def.kind ? null : def.kind)
+              }
             >
               <Text style={styles.toolBtnText}>+ {def.title}</Text>
             </TouchableOpacity>
@@ -502,11 +508,13 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
       </View>
 
       <Text style={styles.hint}>
-        {pendingFrom
-          ? 'Tap an input port (left dot) to complete the wire'
-          : selectedNodeId
-            ? 'Node selected — drag it anywhere to move · tap empty canvas to release'
-            : 'Drag canvas to pan · tap any node to select it, then drag it to move'}
+        {placingKind
+          ? `Tap anywhere on the canvas to place a ${defOf(placingKind).title} node (tap the toolbar button again to cancel)`
+          : pendingFrom
+            ? 'Tap an input port (left dot) to complete the wire'
+            : selectedNodeId
+              ? 'Node selected — drag it to move · drag empty canvas to pan · tap empty canvas to release'
+              : 'Drag canvas to pan · tap a node to select it · pick a type above, then tap the canvas to place it'}
       </Text>
 
       {evalResult.errors.length > 0 && (
@@ -528,8 +536,13 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit }) => {
             },
           ]}
           onTouchEnd={e => {
-            // Tapping empty canvas (not a node/edge child) releases selection
-            if (e.target === e.currentTarget) {
+            // Only taps on empty canvas background (not node/edge children)
+            if (e.target !== e.currentTarget) return;
+            const { locationX, locationY } = e.nativeEvent;
+            if (placingKind) {
+              addNodeAt(placingKind, locationX - NODE_W / 2, locationY - 20);
+              setPlacingKind(null);
+            } else {
               setSelectedNodeId(null);
             }
           }}
@@ -842,6 +855,11 @@ const styles = StyleSheet.create({
   },
   toolBtnCustom: {
     backgroundColor: '#AF52DE',
+  },
+  toolBtnArmed: {
+    backgroundColor: '#34C759',
+    borderWidth: 2,
+    borderColor: '#1E7E34',
   },
   toolBtnText: {
     color: '#fff',
