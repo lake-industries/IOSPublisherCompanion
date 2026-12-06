@@ -128,8 +128,13 @@ const NodeView: React.FC<NodeViewProps> = ({
         {node.kind === 'output' && (
           <Text style={styles.outputValue}>{value !== undefined ? String(value) : '—'}</Text>
         )}
-        {(node.kind === 'add' || node.kind === 'subtract') && (
-          <Text style={styles.opSymbol}>{node.kind === 'add' ? 'a + b' : 'a − b'}</Text>
+        {(node.kind === 'add' || node.kind === 'subtract' || node.kind === 'multiply' || node.kind === 'divide') && (
+          <Text style={styles.opSymbol}>
+            {node.kind === 'add' ? 'a + b'
+              : node.kind === 'subtract' ? 'a − b'
+              : node.kind === 'multiply' ? 'a × b'
+              : 'a ÷ b'}
+          </Text>
         )}
       </View>
 

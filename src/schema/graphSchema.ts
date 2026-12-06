@@ -62,6 +62,20 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     inputs: [{ id: 'a' }, { id: 'b' }],
     hasOutput: true,
   },
+  multiply: {
+    kind: 'multiply',
+    title: 'Multiply',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    hasOutput: true,
+  },
+  divide: {
+    kind: 'divide',
+    title: 'Divide',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    hasOutput: true,
+  },
   output: {
     kind: 'output',
     title: 'Output',
@@ -298,6 +312,14 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
       case 'subtract':
         result = inputOf(nodeId, 'a', visiting) - inputOf(nodeId, 'b', visiting);
         break;
+      case 'multiply':
+        result = inputOf(nodeId, 'a', visiting) * inputOf(nodeId, 'b', visiting);
+        break;
+      case 'divide': {
+        const divisor = inputOf(nodeId, 'b', visiting);
+        result = divisor === 0 ? 0 : inputOf(nodeId, 'a', visiting) / divisor;
+        break;
+      }
       case 'output':
         result = inputOf(nodeId, 'v', visiting);
         break;
