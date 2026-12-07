@@ -70,7 +70,7 @@ interface NodeViewProps {
   selected: boolean;
   pendingFrom: { nodeId: string; port: string } | null;
   zoom: number;
-  nodeGesturesRef: React.MutableRefObject<Set<any>>;
+  canvasPanGesture: any;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onSelect: (id: string) => void;
@@ -86,7 +86,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   selected,
   pendingFrom,
   zoom,
-  nodeGesturesRef,
+  canvasPanGesture,
   onMove,
   onMoveEnd,
   onSelect,
@@ -124,6 +124,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       })
       .onEnd(() => moveEndRef.current())
       .onFinalize(() => moveEndRef.current())
+      .blocksExternalGesture(canvasPanGesture)
   ).current;
   drag.enabled(selected);
 
@@ -136,7 +137,6 @@ const NodeView: React.FC<NodeViewProps> = ({
   ).current;
 
   const composed = useRef(Gesture.Exclusive(drag, tap)).current;
-  nodeGesturesRef.current.add(drag);
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
@@ -358,9 +358,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // (claimed on touch-start by the node header) are never stolen mid-gesture,
   // and background pans move freely in any direction.
   // Canvas gestures (react-native-gesture-handler): a pan with flick
-  // momentum and a tap. Touches on nodes never reach here — the node's own
-  // GestureDetector claims them first — so no negotiation is needed.
-  const nodeGesturesRef = useRef(new Set<any>());
+  // momentum and a tap. Node drags block this via blocksExternalGesture.
   const canvasPanGesture = useRef(
     Gesture.Pan()
       .runOnJS(true)
@@ -378,7 +376,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         startMomentum(e.velocityX, e.velocityY);
       })
   ).current;
-  canvasPanGesture.requireToEnd(...nodeGesturesRef.current);
 
   const canvasTapGesture = useRef(
     Gesture.Tap()
@@ -574,7 +571,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               value={evalResult.values[n.id]}
               selected={selectedNodeId === n.id}
               pendingFrom={pendingFrom}
-              nodeGesturesRef={nodeGesturesRef}
+              canvasPanGesture={canvasPanGesture}
               onMove={moveNode}
               onMoveEnd={persistPositions}
               onSelect={id => setSelectedNodeId(id)}
