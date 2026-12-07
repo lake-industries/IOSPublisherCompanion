@@ -104,6 +104,32 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     hasOutput: true,
     swift: 'b == 0 ? 0 : a / b',
   },
+  tap: {
+    kind: 'tap',
+    title: 'Tap',
+    family: 'source',
+    inputs: [],
+    outputs: [{ id: 'count', label: 'Count' }],
+    params: [
+      { id: 'label', type: 'string', label: 'Button label', default: 'Tap' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// renders a Button; count lives in @State',
+  },
+  textinput: {
+    kind: 'textinput',
+    title: 'Text Input',
+    family: 'source',
+    inputs: [],
+    outputs: [{ id: 'length', label: 'Length' }],
+    params: [
+      { id: 'placeholder', type: 'string', label: 'Placeholder', default: 'Type here' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// renders a TextField; length from @State text.count',
+  },
   output: {
     kind: 'output',
     title: 'Output',
@@ -386,9 +412,17 @@ export function parseGraphSchema(code: string): GraphParseResult {
 }
 
 export interface GraphEvalResult {
-  /** value at each node's output port */
+  /** value at each node's output port, keyed "nodeId:port" (+ "nodeId" alias) */
   values: Record<string, number>;
   errors: string[];
+}
+
+/** Live interaction state for event-source nodes, fed in by the runtime. */
+export interface GraphRuntimeState {
+  /** tap node id -> tap count */
+  taps?: Record<string, number>;
+  /** textinput node id -> current text */
+  texts?: Record<string, string>;
 }
 
 /**
@@ -453,7 +487,7 @@ export function evalExpression(expr: string, scope: Record<string, number>): num
  * Time-varying sources (osc/timer) are not ticked here; they require the
  * optional renderLoop feature and will plug into this same function.
  */
-export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
+export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): GraphEvalResult {
   const values: Record<string, number> = {};
   const errors: string[] = [];
   const byId = new Map(graph.nodes.map(n => [n.id, n]));
@@ -498,6 +532,12 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
       }
       case 'output':
         result = inputOf(nodeId, 'v', visiting);
+        break;
+      case 'tap':
+        result = runtime?.taps?.[nodeId] ?? 0;
+        break;
+      case 'textinput':
+        result = (runtime?.texts?.[nodeId] ?? '').length;
         break;
       case 'config':
         // App-level settings node; contributes no value.

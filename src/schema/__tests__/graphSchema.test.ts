@@ -143,6 +143,33 @@ describe('evaluateGraph', () => {
     expect(errors.join('\n')).toMatch(/Unsupported node kind/);
   });
 
+  it('feeds runtime interaction state into source nodes', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 't1', kind: 'tap', x: 0, y: 0 },
+        { id: 'txt', kind: 'textinput', x: 0, y: 0 },
+        { id: 'dbl', kind: 'multiply', x: 0, y: 0 },
+        { id: 'c2', kind: 'const', x: 0, y: 0, params: { value: 2 } },
+        { id: 'out1', kind: 'output', x: 0, y: 0 },
+        { id: 'out2', kind: 'output', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 't1', fromPort: 'count', to: 'dbl', toPort: 'a' },
+        { id: 'e2', from: 'c2', to: 'dbl', toPort: 'b' },
+        { id: 'e3', from: 'dbl', to: 'out1', toPort: 'v' },
+        { id: 'e4', from: 'txt', fromPort: 'length', to: 'out2', toPort: 'v' },
+      ],
+    };
+    const idle = evaluateGraph(graph);
+    expect(idle.values.out1).toBe(0);
+    expect(idle.values.out2).toBe(0);
+
+    const active = evaluateGraph(graph, { taps: { t1: 5 }, texts: { txt: 'hello' } });
+    expect(active.values.out1).toBe(10);
+    expect(active.values.out2).toBe(5);
+  });
+
   it('evaluates custom types from in-document definitions', () => {
     const graph: GraphSchema = {
       format: 'ipc-graph@2',
