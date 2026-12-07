@@ -7,9 +7,13 @@ import {
   ScrollView,
   StyleSheet,
   Alert,
-  PanResponder,
   Pressable,
 } from 'react-native';
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from 'react-native-gesture-handler';
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps } from '../types';
 import {
@@ -100,25 +104,36 @@ const NodeView: React.FC<NodeViewProps> = ({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
-  const pan = useRef(
-    PanResponder.create({
-      // Taps pass through to ports, inputs, and params. A selected node
-      // claims drags on move (it's asked before the canvas, so drags that
-      // start on it move the node; drags on empty canvas pan).
-      onStartShouldSetPanResponder: () => false,
-      onMoveShouldSetPanResponder: (_e, g) =>
-        selectedRef.current && (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
-      onPanResponderGrant: () => {
+  // A selected node drags from anywhere on its body; taps pass through to
+  // ports/params. Child pressables win because they're hit-tested first.
+  const drag = useRef(
+    Gesture.Pan()
+      .enabled(selectedRef.current)
+      .runOnJS(true)
+      .onStart(() => {
         start.current = { ...pos.current };
-      },
-      onPanResponderMove: (_e, g) => {
-        // gestureState deltas are in screen points; canvas is zoomed
-        onMove(node.id, start.current.x + g.dx / zoomRef.current, start.current.y + g.dy / zoomRef.current);
-      },
-      onPanResponderRelease: () => moveEndRef.current(),
-      onPanResponderTerminate: () => moveEndRef.current(),
-    })
+      })
+      .onUpdate(e => {
+        onMove(
+          node.id,
+          start.current.x + e.translationX / zoomRef.current,
+          start.current.y + e.translationY / zoomRef.current
+        );
+      })
+      .onEnd(() => moveEndRef.current())
+      .onFinalize(() => moveEndRef.current())
   ).current;
+  drag.enabled(selected);
+
+  const tap = useRef(
+    Gesture.Tap()
+      .runOnJS(true)
+      .onEnd((_e, success) => {
+        if (success) selectRef.current(node.id);
+      })
+  ).current;
+
+  const composed = useRef(Gesture.Exclusive(drag, tap)).current;
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
@@ -126,15 +141,14 @@ const NodeView: React.FC<NodeViewProps> = ({
   const h = nodeHeight(node, def);
 
   return (
-    <View
-      {...pan.panHandlers}
-      onTouchEnd={() => selectRef.current(node.id)}
-      style={[
-        styles.node,
-        { left: node.x, top: node.y, height: h, width: NODE_W },
-        selected && styles.nodeSelected,
-      ]}
-    >
+    <GestureDetector gesture={composed}>
+      <View
+        style={[
+          styles.node,
+          { left: node.x, top: node.y, height: h, width: NODE_W },
+          selected && styles.nodeSelected,
+        ]}
+      >
       <View style={styles.nodeHeader}>
         <Text style={styles.nodeTitle} numberOfLines={1}>
           {node.label ?? def.title}
@@ -225,7 +239,8 @@ const NodeView: React.FC<NodeViewProps> = ({
           </TouchableOpacity>
         );
       })}
-    </View>
+      </View>
+    </GestureDetector>
   );
 };
 
@@ -306,7 +321,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   offsetRef.current = offset;
   const panStart = useRef({ x: 0, y: 0 });
   const momentum = useRef<number | null>(null);
-  const panMoved = useRef(false);
 
   const clampX = (x: number) => Math.min(400, Math.max(-CANVAS_W, x));
   const clampY = (y: number) => Math.min(400, Math.max(-CANVAS_H, y));
@@ -320,9 +334,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   const startMomentum = (vx: number, vy: number) => {
     stopMomentum();
-    // gestureState velocity is screen points/ms; scale to per-frame
-    let dx = vx * 16;
-    let dy = vy * 16;
+    // RNGH velocity is px/s; scale to per-frame distance
+    let dx = (vx / 1000) * 16;
+    let dy = (vy / 1000) * 16;
     const step = () => {
       if (Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) {
         momentum.current = null;
@@ -340,28 +354,43 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // Canvas panning lives here instead of ScrollViews so that node drags
   // (claimed on touch-start by the node header) are never stolen mid-gesture,
   // and background pans move freely in any direction.
-  const canvasPan = useRef(
-    PanResponder.create({
-      // Drags that start on a selected node are claimed by the node first
-      // (responder bubble order); drags on empty canvas pan, always.
-      onMoveShouldSetPanResponder: (_e, g) =>
-        Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
-      onPanResponderGrant: () => {
+  // Canvas gestures (react-native-gesture-handler): a pan with flick
+  // momentum and a tap. Touches on nodes never reach here — the node's own
+  // GestureDetector claims them first — so no negotiation is needed.
+  const canvasPanGesture = useRef(
+    Gesture.Pan()
+      .runOnJS(true)
+      .onStart(() => {
         stopMomentum();
-        panMoved.current = false;
         panStart.current = { ...offsetRef.current };
-      },
-      onPanResponderMove: (_e, g) => {
-        panMoved.current = true;
+      })
+      .onUpdate(e => {
         setOffset({
-          x: clampX(panStart.current.x + g.dx),
-          y: clampY(panStart.current.y + g.dy),
+          x: clampX(panStart.current.x + e.translationX),
+          y: clampY(panStart.current.y + e.translationY),
         });
-      },
-      onPanResponderRelease: (_e, g) => {
-        startMomentum(g.vx, g.vy);
-      },
-    })
+      })
+      .onEnd(e => {
+        startMomentum(e.velocityX, e.velocityY);
+      })
+  ).current;
+
+  const canvasTapGesture = useRef(
+    Gesture.Tap()
+      .runOnJS(true)
+      .onEnd((e, success) => {
+        if (!success) return;
+        if (placingKind) {
+          addNodeAt(placingKind, e.x - NODE_W / 2, e.y - 20);
+          setPlacingKind(null);
+        } else {
+          setSelectedNodeId(null);
+        }
+      })
+  ).current;
+
+  const canvasGestures = useRef(
+    Gesture.Race(canvasPanGesture, canvasTapGesture)
   ).current;
 
   const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
@@ -513,37 +542,22 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         <Text style={styles.cycleWarning}>{evalResult.errors.join(' · ')}</Text>
       )}
 
-      <View style={styles.canvasViewport} {...canvasPan.panHandlers}>
-        <View
-          style={[
-            styles.canvas,
-            {
-              width: CANVAS_W,
-              height: CANVAS_H,
-              transform: [
-                { translateX: offset.x },
-                { translateY: offset.y },
-                { scale: zoom },
-              ],
-            },
-          ]}
-          onTouchEnd={e => {
-            // Only taps on empty canvas background (not node/edge children)
-            if (e.target !== e.currentTarget) return;
-            // A press-and-hold or pan drag is not a tap: keep selection
-            if (panMoved.current) {
-              panMoved.current = false;
-              return;
-            }
-            const { locationX, locationY } = e.nativeEvent;
-            if (placingKind) {
-              addNodeAt(placingKind, locationX - NODE_W / 2, locationY - 20);
-              setPlacingKind(null);
-            } else {
-              setSelectedNodeId(null);
-            }
-          }}
-        >
+      <GestureDetector gesture={canvasGestures}>
+        <View style={styles.canvasViewport}>
+          <View
+            style={[
+              styles.canvas,
+              {
+                width: CANVAS_W,
+                height: CANVAS_H,
+                transform: [
+                  { translateX: offset.x },
+                  { translateY: offset.y },
+                  { scale: zoom },
+                ],
+              },
+            ]}
+          >
           {graph.edges.map(e => (
             <EdgeView key={e.id} edge={e} nodes={graph.nodes} defOf={defOf} onDelete={deleteEdge} />
           ))}
@@ -564,7 +578,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               zoom={zoom}
             />
           ))}
-        </View>
+          </View>
+        </GestureDetector>
 
         {/* Zoom controls */}
         <View style={styles.zoomControls}>

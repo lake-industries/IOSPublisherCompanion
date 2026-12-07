@@ -12,6 +12,7 @@ import SimulatorScreen from './screens/SimulatorScreen';
 import NodeLabScreen from './screens/NodeLabScreen';
 import TypeEditorScreen from './screens/TypeEditorScreen';
 import { ProjectProvider } from './context/ProjectContext';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 const Tab = createBottomTabNavigator();
 const Stack = createStackNavigator();
@@ -124,11 +125,13 @@ const RootNavigator = () => {
 
 const App = () => {
   return (
-    <ProjectProvider>
-      <NavigationContainer>
-        <RootNavigator />
-      </NavigationContainer>
-    </ProjectProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <ProjectProvider>
+        <NavigationContainer>
+          <RootNavigator />
+        </NavigationContainer>
+      </ProjectProvider>
+    </GestureHandlerRootView>
   );
 };
 
