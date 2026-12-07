@@ -76,6 +76,8 @@ interface NodeViewProps {
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onPortPress: (nodeId: string, port: 'out' | string, dir: 'in' | 'out') => void;
+  onWireStart: (nodeId: string, port: string) => void;
+  onWireEnter: (nodeId: string, port: string) => void;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
@@ -92,6 +94,8 @@ const NodeView: React.FC<NodeViewProps> = ({
   onSelect,
   onDelete,
   onPortPress,
+  onWireStart,
+  onWireEnter,
   onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
@@ -217,6 +221,7 @@ const NodeView: React.FC<NodeViewProps> = ({
               pendingFrom != null && styles.portArmed,
             ]}
             onPress={() => onPortPress(node.id, port.id, 'in')}
+            onPressIn={() => onWireEnter(node.id, port.id)}
           >
             <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
           </TouchableOpacity>
@@ -237,6 +242,7 @@ const NodeView: React.FC<NodeViewProps> = ({
                 styles.portActive,
             ]}
             onPress={() => onPortPress(node.id, port.id, 'out')}
+            onPressIn={() => onWireStart(node.id, port.id)}
           >
             <Text style={styles.portLabelRight}>{port.label ?? port.id}</Text>
           </TouchableOpacity>
@@ -318,6 +324,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [placingKind, setPlacingKind] = useState<string | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
+  const pinchStart = useRef(1);
   const graphRef = useRef(graph);
   graphRef.current = graph;
   const offsetRef = useRef(offset);
@@ -391,8 +400,21 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
+  // Pinch zoom: scales around the gesture focal point, clamped 0.4–2.0
+  const pinchGesture = useRef(
+    Gesture.Pinch()
+      .runOnJS(true)
+      .onStart(() => {
+        pinchStart.current = zoomRef.current;
+      })
+      .onUpdate(e => {
+        const next = Math.min(2, Math.max(0.4, pinchStart.current * e.scale));
+        setZoom(next);
+      })
+  ).current;
+
   const canvasGestures = useRef(
-    Gesture.Race(canvasPanGesture, canvasTapGesture)
+    Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
 
   const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
@@ -466,21 +488,44 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       setPendingFrom(null);
       return;
     }
-    const edges = graph.edges.filter(e => !(e.to === nodeId && e.toPort === port));
+    completeWire(pendingFrom, nodeId, port);
+  };
+
+  const completeWire = (
+    from: { nodeId: string; port: string },
+    toNodeId: string,
+    toPort: string
+  ) => {
+    const edges = graph.edges.filter(e => !(e.to === toNodeId && e.toPort === toPort));
     commit({
       ...graph,
       edges: [
         ...edges,
         {
           id: uuid().slice(0, 8),
-          from: pendingFrom.nodeId,
-          fromPort: pendingFrom.port,
-          to: nodeId,
-          toPort: port,
+          from: from.nodeId,
+          fromPort: from.port,
+          to: toNodeId,
+          toPort,
         },
       ],
     });
     setPendingFrom(null);
+  };
+
+  // Drag-to-wire: press an output, drag, and release over an input port.
+  const wireDrag = useRef<{ nodeId: string; port: string } | null>(null);
+
+  const handleWireStart = (nodeId: string, port: string) => {
+    wireDrag.current = { nodeId, port };
+    setPendingFrom({ nodeId, port });
+  };
+
+  const handleWireEnter = (nodeId: string, port: string) => {
+    if (wireDrag.current) {
+      completeWire(wireDrag.current, nodeId, port);
+      wireDrag.current = null;
+    }
   };
 
   const deleteEdge = (id: string) => {
@@ -504,7 +549,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   };
 
   return (
-    <View style={styles.editorContainer}>
+    <View
+      style={styles.editorContainer}
+      onTouchEnd={() => {
+        wireDrag.current = null;
+      }}
+    >
       <View style={styles.toolbar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           {allTypeDefs.map(def => (
@@ -577,6 +627,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onSelect={id => setSelectedNodeId(id)}
               onDelete={deleteNode}
               onPortPress={handlePortPress}
+              onWireStart={handleWireStart}
+              onWireEnter={handleWireEnter}
               onParamChange={setParam}
               zoom={zoom}
             />
@@ -585,24 +637,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         </View>
       </GestureDetector>
 
-      {/* Zoom controls */}
-      <View style={styles.zoomControls}>
-        <TouchableOpacity
-          style={styles.zoomBtn}
-          onPress={() => setZoom(z => Math.min(2, Math.round((z + 0.25) * 100) / 100))}
-        >
-          <Text style={styles.zoomBtnText}>+</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.zoomBtn} onPress={() => setZoom(1)}>
-          <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.zoomBtn}
-          onPress={() => setZoom(z => Math.max(0.4, Math.round((z - 0.25) * 100) / 100))}
-        >
-          <Text style={styles.zoomBtnText}>−</Text>
-        </TouchableOpacity>
-      </View>
+      {/* Zoom indicator (pinch to zoom; tap to reset) */}
+      <TouchableOpacity style={styles.zoomControls} onPress={() => setZoom(1)}>
+        <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
+      </TouchableOpacity>
 
       {/* Node inspector */}
       {selectedNode && selectedDef && (
