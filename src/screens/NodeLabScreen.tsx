@@ -69,6 +69,7 @@ interface NodeViewProps {
   value: number | undefined;
   selected: boolean;
   pendingFrom: { nodeId: string; port: string } | null;
+  wireTarget: { nodeId: string; port: string } | null;
   zoom: number;
   canvasPanGesture: any;
   onMove: (id: string, x: number, y: number) => void;
@@ -77,8 +78,9 @@ interface NodeViewProps {
   onDelete: (id: string) => void;
   onPortPress: (nodeId: string, port: 'out' | string, dir: 'in' | 'out') => void;
   onWireStart: (nodeId: string, port: string) => void;
-  onWireEnter: (nodeId: string, port: string) => void;
+  onWireMove: (absX: number, absY: number) => void;
   onWireDrop: () => void;
+  onRegisterInput: (nodeId: string, port: string, x: number, y: number) => void;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
@@ -88,6 +90,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   value,
   selected,
   pendingFrom,
+  wireTarget,
   zoom,
   canvasPanGesture,
   onMove,
@@ -96,8 +99,9 @@ const NodeView: React.FC<NodeViewProps> = ({
   onDelete,
   onPortPress,
   onWireStart,
-  onWireEnter,
+  onWireMove,
   onWireDrop,
+  onRegisterInput,
   onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
@@ -145,20 +149,29 @@ const NodeView: React.FC<NodeViewProps> = ({
   const composed = useRef(Gesture.Exclusive(drag, tap)).current;
 
   // Wire-drag gesture on an output port: a Pan that blocks the canvas pan,
-  // starts the wire on touch-down, and reports the drag position. Releasing
-  // over an input completes the wire via onWireEnter (hit-tested).
+  // starts the wire on touch-down, reports drag position for hit-testing,
+  // and completes the wire on release over an input port.
   const wireOutGesture = (nodeId: string, port: string) =>
     Gesture.Pan()
       .runOnJS(true)
       .minDistance(0)
       .blocksExternalGesture(canvasPanGesture)
       .onStart(() => onWireStart(nodeId, port))
+      .onUpdate(e => onWireMove(e.absoluteX, e.absoluteY))
       .onEnd(() => onWireDrop());
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
   const params = def.params ?? [];
   const h = nodeHeight(node, def);
+
+  // Register input port positions (canvas coords) for wire drop hit-testing
+  useEffect(() => {
+    inputs.forEach(port => {
+      const p = portPosition(node, port.id, def, 'in');
+      onRegisterInput(node.id, port.id, p.x, p.y);
+    });
+  });
 
   return (
     <GestureDetector gesture={composed}>
@@ -223,21 +236,21 @@ const NodeView: React.FC<NodeViewProps> = ({
 
       {inputs.map(port => {
         const p = portPosition(node, port.id, def, 'in');
+        const targeted =
+          wireTarget?.nodeId === node.id && wireTarget.port === port.id;
         return (
-          <TouchableOpacity
+          <View
             key={port.id}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             style={[
               styles.port,
               styles.portIn,
               { left: p.x - node.x - 9, top: p.y - node.y - 9 },
               pendingFrom != null && styles.portArmed,
+              targeted && styles.portTargeted,
             ]}
-            onPress={() => onPortPress(node.id, port.id, 'in')}
-            onPressIn={() => onWireEnter(node.id, port.id)}
           >
             <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
-          </TouchableOpacity>
+          </View>
         );
       })}
       {outputs.map(port => {
@@ -415,8 +428,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom: scale around the gesture focal point so the point under
-  // the fingers stays put. Adjust offset by the focal-point shift.
+  // Pinch zoom: scale about the viewport center so zooming never drifts
+  // toward a corner. We adjust offset by the center-anchored scale shift.
+  const viewportSize = useRef({ w: 360, h: 600 });
   const pinchGesture = useRef(
     Gesture.Pinch()
       .runOnJS(true)
@@ -429,10 +443,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         if (next !== prev) {
           const ratio = next / prev;
           const cur = offsetRef.current;
-          // Keep the focal point stationary: scale offset and shift by focal delta
+          const cx = viewportSize.current.w / 2;
+          const cy = viewportSize.current.h / 2;
           setOffset({
-            x: clampX(e.focalX - (e.focalX - cur.x) * ratio),
-            y: clampY(e.focalY - (e.focalY - cur.y) * ratio),
+            x: clampX(cx - (cx - cur.x) * ratio),
+            y: clampY(cy - (cy - cur.y) * ratio),
           });
           setZoom(next);
         }
@@ -539,25 +554,46 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     setPendingFrom(null);
   };
 
-  // Drag-to-wire: press an output, drag, and release over an input port.
+  // Drag-to-wire: press an output, drag, release over an input. We track
+  // the drop point in canvas coordinates and hit-test input ports on end.
   const wireDrag = useRef<{ nodeId: string; port: string } | null>(null);
+  const [wireTarget, setWireTarget] = useState<{ nodeId: string; port: string } | null>(null);
+  // Registry of input port positions in canvas coords for hit-testing
+  const inputPortPositions = useRef(new Map<string, { x: number; y: number }>());
 
   const handleWireStart = (nodeId: string, port: string) => {
     wireDrag.current = { nodeId, port };
     setPendingFrom({ nodeId, port });
+    setWireTarget(null);
   };
 
-  const handleWireEnter = (nodeId: string, port: string) => {
-    if (wireDrag.current) {
-      completeWire(wireDrag.current, nodeId, port);
-      wireDrag.current = null;
-    }
+  const handleWireMove = (absX: number, absY: number) => {
+    if (!wireDrag.current) return;
+    // Convert absolute (screen) to canvas coords
+    const cx = (absX - offsetRef.current.x) / zoomRef.current;
+    const cy = (absY - offsetRef.current.y) / zoomRef.current;
+    let found: { nodeId: string; port: string } | null = null;
+    inputPortPositions.current.forEach((pos, key) => {
+      const dist = Math.hypot(pos.x - cx, pos.y - cy);
+      if (dist < 30 / zoomRef.current) {
+        const [nodeId, port] = key.split(':');
+        found = { nodeId, port };
+      }
+    });
+    setWireTarget(found);
   };
 
   const handleWireDrop = () => {
-    // Released not over an input: cancel the pending wire.
+    if (wireDrag.current && wireTarget) {
+      completeWire(wireDrag.current, wireTarget.nodeId, wireTarget.port);
+    }
     wireDrag.current = null;
+    setWireTarget(null);
     setPendingFrom(null);
+  };
+
+  const registerInputPort = (nodeId: string, port: string, x: number, y: number) => {
+    inputPortPositions.current.set(`${nodeId}:${port}`, { x, y });
   };
 
   const deleteEdge = (id: string) => {
@@ -627,7 +663,15 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       )}
 
       <GestureDetector gesture={canvasGestures}>
-        <View style={styles.canvasViewport}>
+        <View
+          style={styles.canvasViewport}
+          onLayout={e => {
+            viewportSize.current = {
+              w: e.nativeEvent.layout.width,
+              h: e.nativeEvent.layout.height,
+            };
+          }}
+        >
           <View
             style={[
               styles.canvas,
@@ -653,6 +697,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               value={evalResult.values[n.id]}
               selected={selectedNodeId === n.id}
               pendingFrom={pendingFrom}
+              wireTarget={wireTarget}
               canvasPanGesture={canvasPanGesture}
               onMove={moveNode}
               onMoveEnd={persistPositions}
@@ -660,8 +705,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onDelete={deleteNode}
               onPortPress={handlePortPress}
               onWireStart={handleWireStart}
-              onWireEnter={handleWireEnter}
+              onWireMove={handleWireMove}
               onWireDrop={handleWireDrop}
+              onRegisterInput={registerInputPort}
               onParamChange={setParam}
               zoom={zoom}
             />
@@ -1122,6 +1168,11 @@ const styles = StyleSheet.create({
   portArmed: {
     backgroundColor: '#FFF3E0',
     borderColor: '#FF3B30',
+  },
+  portTargeted: {
+    backgroundColor: '#34C759',
+    borderColor: '#1E7E34',
+    transform: [{ scale: 1.6 }],
   },
   portActive: {
     backgroundColor: '#FF3B30',
