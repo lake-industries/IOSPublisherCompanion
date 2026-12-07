@@ -9,6 +9,7 @@ import {
   Alert,
   Pressable,
   Keyboard,
+  KeyboardAvoidingView,
 } from 'react-native';
 import {
   Gesture,
@@ -166,7 +167,8 @@ const NodeView: React.FC<NodeViewProps> = ({
           startPos.y + e.translationY / zoomRef.current
         )
       )
-      .onEnd(() => onWireDrop());
+      .onEnd(() => onWireDrop())
+      .onFinalize(() => onWireDrop());
     const wireTap = Gesture.Tap()
       .runOnJS(true)
       .onEnd((_e, success) => {
@@ -644,11 +646,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   };
 
   return (
-    <View
+    <KeyboardAvoidingView
       style={styles.editorContainer}
-      onTouchEnd={() => {
-        wireDrag.current = null;
-      }}
+      behavior="padding"
+      keyboardVerticalOffset={140}
     >
       <View style={styles.toolbar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -836,7 +837,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           </TouchableOpacity>
         </View>
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 };
 
