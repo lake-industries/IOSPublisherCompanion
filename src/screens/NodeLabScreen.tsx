@@ -23,6 +23,7 @@ import {
   GraphNode,
   GraphEdge,
   NodeKindDef,
+  ParamDef,
   NODE_REGISTRY,
   defForGraph,
   nodeOutputPorts,
@@ -35,6 +36,45 @@ import { uuid } from '../utils/uuid';
 const CANVAS_W = 2400;
 const CANVAS_H = 1600;
 const NODE_W = 132;
+
+/**
+ * Numeric/string param editor that keeps a raw text draft while editing:
+ * clearing the field no longer snaps to 0, and partial input like "1."
+ * doesn't get mangled. Commits parsed values as you type; the canonical
+ * value returns on blur.
+ */
+const ParamField: React.FC<{
+  param: ParamDef;
+  value: unknown;
+  onCommit: (value: unknown) => void;
+  style?: object;
+  placeholder?: string;
+}> = ({ param, value, onCommit, style, placeholder }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = draft ?? String(value ?? param.default ?? '');
+  return (
+    <TextInput
+      style={style}
+      keyboardType={param.type === 'number' ? 'numbers-and-punctuation' : 'default'}
+      value={shown}
+      placeholder={placeholder}
+      placeholderTextColor="#999"
+      autoCapitalize="none"
+      autoCorrect={false}
+      onChangeText={t => {
+        setDraft(t);
+        if (param.type === 'number') {
+          const n = parseFloat(t);
+          if (!Number.isNaN(n)) onCommit(n);
+        } else {
+          onCommit(t);
+        }
+      }}
+      onEndEditing={() => setDraft(null)}
+      onBlur={() => setDraft(null)}
+    />
+  );
+};
 
 const FALLBACK_DEF: (kind: string) => NodeKindDef = kind => ({
   kind,
@@ -227,13 +267,11 @@ const NodeView: React.FC<NodeViewProps> = ({
                 </Text>
               </TouchableOpacity>
             ) : (
-              <TextInput
+              <ParamField
+                param={p}
+                value={node.params?.[p.id] ?? p.default}
+                onCommit={v => onParamChange(node.id, p.id, v)}
                 style={styles.constInput}
-                keyboardType={p.type === 'number' ? 'numbers-and-punctuation' : 'default'}
-                value={String(node.params?.[p.id] ?? p.default)}
-                onChangeText={t =>
-                  onParamChange(node.id, p.id, p.type === 'number' ? parseFloat(t) || 0 : t)
-                }
               />
             )}
           </View>
@@ -813,17 +851,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
                   </Text>
                 </TouchableOpacity>
               ) : (
-                <TextInput
+                <ParamField
+                  param={p}
+                  value={selectedNode.params?.[p.id] ?? p.default}
+                  onCommit={v => setParam(selectedNode.id, p.id, v)}
                   style={styles.inspectorInput}
-                  keyboardType={p.type === 'number' ? 'numbers-and-punctuation' : 'default'}
-                  value={String(selectedNode.params?.[p.id] ?? p.default)}
-                  onChangeText={t =>
-                    setParam(
-                      selectedNode.id,
-                      p.id,
-                      p.type === 'number' ? parseFloat(t) || 0 : t
-                    )
-                  }
                 />
               )}
             </View>
