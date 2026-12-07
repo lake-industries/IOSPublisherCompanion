@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Alert,
   Pressable,
+  Keyboard,
 } from 'react-native';
 import {
   Gesture,
@@ -363,6 +364,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   }, [code]);
   const [pendingFrom, setPendingFrom] = useState<{ nodeId: string; port: string } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [placingKind, setPlacingKind] = useState<string | null>(null);
   const placingKindRef = useRef<string | null>(null);
   placingKindRef.current = placingKind;
@@ -435,12 +437,20 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       .runOnJS(true)
       .onEnd((e, success) => {
         if (!success) return;
+        Keyboard.dismiss();
         const kind = placingKindRef.current;
         if (kind) {
-          addNodeAtRef.current(kind, e.x - NODE_W / 2, e.y - 20);
+          // e.x/e.y are viewport coords; convert to canvas coords
+          // (canvas is translated by offset, then scaled about its center)
+          const z = zoomRef.current;
+          const off = offsetRef.current;
+          const canvasX = CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z;
+          const canvasY = CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z;
+          addNodeAtRef.current(kind, canvasX - NODE_W / 2, canvasY - 20);
           setPlacingKind(null);
         } else {
           setSelectedNodeId(null);
+          setInspectorOpen(false);
         }
       })
   ).current;
@@ -718,7 +728,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               canvasPanGesture={canvasPanGesture}
               onMove={moveNode}
               onMoveEnd={persistPositions}
-              onSelect={id => setSelectedNodeId(id)}
+              onSelect={id => {
+                Keyboard.dismiss();
+                setSelectedNodeId(id);
+              }}
               onDelete={deleteNode}
               onPortPress={handlePortPress}
               onWireStart={handleWireStart}
@@ -738,14 +751,28 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
       </TouchableOpacity>
 
+      {/* Edit chip: selecting a node doesn't open the inspector (screen
+          space); this chip does. Tap empty canvas to deselect entirely. */}
+      {selectedNode && selectedDef && !inspectorOpen && (
+        <TouchableOpacity
+          style={styles.editChip}
+          onPress={() => {
+            Keyboard.dismiss();
+            setInspectorOpen(true);
+          }}
+        >
+          <Text style={styles.editChipText}>ⓘ Edit {selectedDef.title}</Text>
+        </TouchableOpacity>
+      )}
+
       {/* Node inspector */}
-      {selectedNode && selectedDef && (
+      {selectedNode && selectedDef && inspectorOpen && (
         <View style={styles.inspector}>
           <View style={styles.inspectorHeader}>
             <Text style={styles.inspectorTitle}>
               {selectedDef.title} <Text style={styles.inspectorKind}>({selectedNode.kind})</Text>
             </Text>
-            <TouchableOpacity onPress={() => setSelectedNodeId(null)}>
+            <TouchableOpacity onPress={() => setInspectorOpen(false)}>
               <Text style={styles.inspectorClose}>✕</Text>
             </TouchableOpacity>
           </View>
@@ -1076,6 +1103,25 @@ const styles = StyleSheet.create({
   zoomPct: {
     color: '#fff',
     fontSize: 11,
+    fontWeight: '600',
+  },
+  editChip: {
+    position: 'absolute',
+    left: 12,
+    bottom: 12,
+    backgroundColor: '#007AFF',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  editChipText: {
+    color: '#fff',
+    fontSize: 13,
     fontWeight: '600',
   },
   canvas: {
