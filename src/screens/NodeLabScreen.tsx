@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -271,13 +271,30 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
 };
 
 interface GraphEditorProps {
-  initial: GraphSchema;
-  onCommit: (graph: GraphSchema) => void;
+  code: string;
+  onCommit: (code: string) => void;
   onEditType: (kind: string) => void;
 }
 
-const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType }) => {
-  const [graph, setGraph] = useState<GraphSchema>(initial);
+const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType }) => {
+  const [graph, setGraph] = useState<GraphSchema>(
+    () => parseGraphSchema(code).schema ?? createStarterGraph()
+  );
+  // The last document this editor wrote itself; lets us adopt external
+  // edits (e.g. from the Types tab) without resetting on our own commits.
+  const lastCommitted = useRef(code);
+
+  useEffect(() => {
+    if (code !== lastCommitted.current) {
+      const parsed = parseGraphSchema(code);
+      if (parsed.schema) {
+        lastCommitted.current = code;
+        setGraph(parsed.schema);
+        setSelectedNodeId(null);
+        setPendingFrom(null);
+      }
+    }
+  }, [code]);
   const [pendingFrom, setPendingFrom] = useState<{ nodeId: string; port: string } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [placingKind, setPlacingKind] = useState<string | null>(null);
@@ -358,8 +375,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
   ];
 
   const commit = (next: GraphSchema) => {
+    const json = JSON.stringify(next, null, 2);
+    lastCommitted.current = json;
     setGraph(next);
-    onCommit(next);
+    onCommit(json);
   };
 
   const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? null;
@@ -389,7 +408,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
   };
 
   const persistPositions = () => {
-    onCommit(graphRef.current);
+    const json = JSON.stringify(graphRef.current, null, 2);
+    lastCommitted.current = json;
+    onCommit(json);
   };
 
   const deleteNode = (id: string) => {
@@ -683,10 +704,8 @@ const NodeLabScreen: React.FC<NavigationProps> = ({ navigation }) => {
       {selectedProject && parsed?.schema && (
         <GraphEditor
           key={selectedProject.id}
-          initial={parsed.schema}
-          onCommit={graph =>
-            updateProject(selectedProject.id, { code: JSON.stringify(graph, null, 2) })
-          }
+          code={selectedProject.code ?? ''}
+          onCommit={json => updateProject(selectedProject.id, { code: json })}
           onEditType={kind =>
             navigation.navigate('TypesTab', {
               screen: 'TypesMain',
