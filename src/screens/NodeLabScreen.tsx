@@ -70,6 +70,7 @@ interface NodeViewProps {
   selected: boolean;
   pendingFrom: { nodeId: string; port: string } | null;
   zoom: number;
+  nodeGesturesRef: React.MutableRefObject<Set<any>>;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onSelect: (id: string) => void;
@@ -85,6 +86,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   selected,
   pendingFrom,
   zoom,
+  nodeGesturesRef,
   onMove,
   onMoveEnd,
   onSelect,
@@ -134,6 +136,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   ).current;
 
   const composed = useRef(Gesture.Exclusive(drag, tap)).current;
+  nodeGesturesRef.current.add(drag);
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
@@ -357,6 +360,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // Canvas gestures (react-native-gesture-handler): a pan with flick
   // momentum and a tap. Touches on nodes never reach here — the node's own
   // GestureDetector claims them first — so no negotiation is needed.
+  const nodeGesturesRef = useRef(new Set<any>());
   const canvasPanGesture = useRef(
     Gesture.Pan()
       .runOnJS(true)
@@ -374,6 +378,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         startMomentum(e.velocityX, e.velocityY);
       })
   ).current;
+  canvasPanGesture.requireToEnd(...nodeGesturesRef.current);
 
   const canvasTapGesture = useRef(
     Gesture.Tap()
@@ -569,6 +574,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               value={evalResult.values[n.id]}
               selected={selectedNodeId === n.id}
               pendingFrom={pendingFrom}
+              nodeGesturesRef={nodeGesturesRef}
               onMove={moveNode}
               onMoveEnd={persistPositions}
               onSelect={id => setSelectedNodeId(id)}
@@ -625,6 +631,44 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             placeholder={selectedDef.title}
             placeholderTextColor="#999"
           />
+
+          {(selectedDef.params ?? []).map(p => (
+            <View key={p.id}>
+              <Text style={styles.inspectorLabel}>{p.label}</Text>
+              {p.type === 'boolean' ? (
+                <TouchableOpacity
+                  style={[
+                    styles.boolToggle,
+                    (selectedNode.params?.[p.id] ?? p.default) ? styles.boolToggleOn : null,
+                  ]}
+                  onPress={() =>
+                    setParam(
+                      selectedNode.id,
+                      p.id,
+                      !(selectedNode.params?.[p.id] ?? p.default)
+                    )
+                  }
+                >
+                  <Text style={styles.boolToggleText}>
+                    {(selectedNode.params?.[p.id] ?? p.default) ? 'ON' : 'OFF'}
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <TextInput
+                  style={styles.inspectorInput}
+                  keyboardType={p.type === 'number' ? 'numbers-and-punctuation' : 'default'}
+                  value={String(selectedNode.params?.[p.id] ?? p.default)}
+                  onChangeText={t =>
+                    setParam(
+                      selectedNode.id,
+                      p.id,
+                      p.type === 'number' ? parseFloat(t) || 0 : t
+                    )
+                  }
+                />
+              )}
+            </View>
+          ))}
 
           <TouchableOpacity
             style={styles.inspectorBtn}
