@@ -252,19 +252,25 @@ const NodeView: React.FC<NodeViewProps> = ({
         const p = portPosition(node, port.id, def, 'in');
         const targeted =
           wireTarget?.nodeId === node.id && wireTarget.port === port.id;
+        const inputTap = Gesture.Tap()
+          .runOnJS(true)
+          .onEnd((_e, success) => {
+            if (success) onPortPress(node.id, port.id, 'in');
+          });
         return (
-          <View
-            key={port.id}
-            style={[
-              styles.port,
-              styles.portIn,
-              { left: p.x - node.x - 9, top: p.y - node.y - 9 },
-              pendingFrom != null && styles.portArmed,
-              targeted && styles.portTargeted,
-            ]}
-          >
-            <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
-          </View>
+          <GestureDetector key={port.id} gesture={inputTap}>
+            <View
+              style={[
+                styles.port,
+                styles.portIn,
+                { left: p.x - node.x - 9, top: p.y - node.y - 9 },
+                pendingFrom != null && styles.portArmed,
+                targeted && styles.portTargeted,
+              ]}
+            >
+              <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
+            </View>
+          </GestureDetector>
         );
       })}
       {outputs.map(port => {
@@ -378,8 +384,17 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const panStart = useRef({ x: 0, y: 0 });
   const momentum = useRef<number | null>(null);
 
-  const clampX = (x: number) => Math.min(400, Math.max(-CANVAS_W, x));
-  const clampY = (y: number) => Math.min(400, Math.max(-CANVAS_H, y));
+  const clampX = (x: number) => {
+    // Keep at least ~40% of the viewport covered; bounds scale with zoom
+    const w = CANVAS_W * zoomRef.current;
+    const vw = viewportSize.current.w;
+    return Math.min(vw * 0.6, Math.max(vw * 0.4 - w, x));
+  };
+  const clampY = (y: number) => {
+    const h = CANVAS_H * zoomRef.current;
+    const vh = viewportSize.current.h;
+    return Math.min(vh * 0.6, Math.max(vh * 0.4 - h, y));
+  };
 
   const stopMomentum = () => {
     if (momentum.current != null) {
@@ -474,7 +489,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   ).current;
 
   const canvasGestures = useRef(
-    Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
+    Gesture.Exclusive(
+      canvasTapGesture,
+      Gesture.Simultaneous(canvasPanGesture, pinchGesture)
+    )
   ).current;
 
   const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
