@@ -585,7 +585,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             />
           ))}
           </View>
-        </GestureDetector>
+        </View>
+      </GestureDetector>
 
         {/* Zoom controls */}
         <View style={styles.zoomControls}>
