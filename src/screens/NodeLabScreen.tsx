@@ -19,6 +19,7 @@ import {
   NodeKindDef,
   NODE_REGISTRY,
   defForGraph,
+  nodeOutputPorts,
   parseGraphSchema,
   createStarterGraph,
   evaluateGraph,
@@ -34,20 +35,22 @@ const FALLBACK_DEF: (kind: string) => NodeKindDef = kind => ({
   title: kind,
   family: 'custom',
   inputs: [],
-  hasOutput: true,
+  outputs: [{ id: 'out' }],
 });
 
 function portPosition(
   node: GraphNode,
-  port: 'out' | string,
-  def: NodeKindDef
+  portId: string,
+  def: NodeKindDef,
+  side: 'in' | 'out'
 ): { x: number; y: number } {
-  if (port === 'out') {
-    return { x: node.x + NODE_W, y: node.y + nodeHeight(node, def) / 2 };
-  }
-  const idx = Math.max(0, def.inputs.findIndex(p => p.id === port));
-  const spacing = nodeHeight(node, def) / (Math.max(def.inputs.length, 1) + 1);
-  return { x: node.x, y: node.y + spacing * (idx + 1) };
+  const list = side === 'in' ? def.inputs : nodeOutputPorts(def);
+  const idx = Math.max(0, list.findIndex(p => p.id === portId));
+  const spacing = nodeHeight(node, def) / (Math.max(list.length, 1) + 1);
+  return {
+    x: side === 'in' ? node.x : node.x + NODE_W,
+    y: node.y + spacing * (idx + 1),
+  };
 }
 
 function nodeHeight(node: GraphNode, def: NodeKindDef): number {
@@ -61,7 +64,7 @@ interface NodeViewProps {
   def: NodeKindDef;
   value: number | undefined;
   selected: boolean;
-  pendingFrom: string | null;
+  pendingFrom: { nodeId: string; port: string } | null;
   zoom: number;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
@@ -118,8 +121,8 @@ const NodeView: React.FC<NodeViewProps> = ({
   ).current;
 
   const inputs = def.inputs;
+  const outputs = nodeOutputPorts(def);
   const params = def.params ?? [];
-  const hasOutput = def.hasOutput;
   const h = nodeHeight(node, def);
 
   return (
@@ -185,7 +188,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       </View>
 
       {inputs.map(port => {
-        const p = portPosition(node, port.id, def);
+        const p = portPosition(node, port.id, def, 'in');
         return (
           <TouchableOpacity
             key={port.id}
@@ -202,18 +205,26 @@ const NodeView: React.FC<NodeViewProps> = ({
           </TouchableOpacity>
         );
       })}
-      {hasOutput && (
-        <TouchableOpacity
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          style={[
-            styles.port,
-            styles.portOut,
-            { left: NODE_W - 9, top: h / 2 - 9 },
-            pendingFrom === node.id && styles.portActive,
-          ]}
-          onPress={() => onPortPress(node.id, 'out', 'out')}
-        />
-      )}
+      {outputs.map(port => {
+        const p = portPosition(node, port.id, def, 'out');
+        return (
+          <TouchableOpacity
+            key={port.id}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={[
+              styles.port,
+              styles.portOut,
+              { left: p.x - node.x - 9, top: p.y - node.y - 9 },
+              pendingFrom?.nodeId === node.id &&
+                pendingFrom.port === port.id &&
+                styles.portActive,
+            ]}
+            onPress={() => onPortPress(node.id, port.id, 'out')}
+          >
+            <Text style={styles.portLabelRight}>{port.label ?? port.id}</Text>
+          </TouchableOpacity>
+        );
+      })}
     </View>
   );
 };
@@ -229,8 +240,8 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
   const from = nodes.find(n => n.id === edge.from);
   const to = nodes.find(n => n.id === edge.to);
   if (!from || !to) return null;
-  const p1 = portPosition(from, 'out', defOf(from.kind));
-  const p2 = portPosition(to, edge.toPort, defOf(to.kind));
+  const p1 = portPosition(from, edge.fromPort ?? 'out', defOf(from.kind), 'out');
+  const p2 = portPosition(to, edge.toPort, defOf(to.kind), 'in');
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
   const len = Math.hypot(dx, dy);
@@ -267,7 +278,7 @@ interface GraphEditorProps {
 
 const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType }) => {
   const [graph, setGraph] = useState<GraphSchema>(initial);
-  const [pendingFrom, setPendingFrom] = useState<string | null>(null);
+  const [pendingFrom, setPendingFrom] = useState<{ nodeId: string; port: string } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [placingKind, setPlacingKind] = useState<string | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -389,20 +400,33 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ initial, onCommit, onEditType
     });
   };
 
-  const handlePortPress = (nodeId: string, port: 'out' | string, dir: 'in' | 'out') => {
+  const handlePortPress = (nodeId: string, port: string, dir: 'in' | 'out') => {
     if (dir === 'out') {
-      setPendingFrom(pendingFrom === nodeId ? null : nodeId);
+      setPendingFrom(
+        pendingFrom?.nodeId === nodeId && pendingFrom.port === port
+          ? null
+          : { nodeId, port }
+      );
       return;
     }
     if (!pendingFrom) return;
-    if (pendingFrom === nodeId) {
+    if (pendingFrom.nodeId === nodeId) {
       setPendingFrom(null);
       return;
     }
     const edges = graph.edges.filter(e => !(e.to === nodeId && e.toPort === port));
     commit({
       ...graph,
-      edges: [...edges, { id: uuid().slice(0, 8), from: pendingFrom, to: nodeId, toPort: port }],
+      edges: [
+        ...edges,
+        {
+          id: uuid().slice(0, 8),
+          from: pendingFrom.nodeId,
+          fromPort: pendingFrom.port,
+          to: nodeId,
+          toPort: port,
+        },
+      ],
     });
     setPendingFrom(null);
   };
@@ -963,6 +987,13 @@ const styles = StyleSheet.create({
     color: '#666',
     position: 'absolute',
     left: 16,
+  },
+  portLabelRight: {
+    fontSize: 8,
+    fontWeight: '700',
+    color: '#666',
+    position: 'absolute',
+    right: 16,
   },
   edgeHitbox: {
     position: 'absolute',

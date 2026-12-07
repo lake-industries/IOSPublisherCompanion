@@ -34,11 +34,16 @@ export interface NodeKindDef {
   title: string;
   family: NodeFamily;
   inputs: PortDef[];
-  hasOutput: boolean;
+  /** Named output ports. Defaults to a single "out" port when omitted. */
+  outputs?: PortDef[];
+  /** @deprecated Use outputs. true = one "out" port, false = none. */
+  hasOutput?: boolean;
   params?: ParamDef[];
   /**
    * Custom types only: math over input port ids and numeric param ids,
    * e.g. "a * b + c". Parsed safely (no eval) by evalExpression.
+   * Defines the value of every output port (multi-output customs come
+   * with the script/swift lanes).
    */
   expression?: string;
   /**
@@ -47,6 +52,13 @@ export interface NodeKindDef {
    * is visible and user-controlled.
    */
   swift?: string;
+}
+
+/** Output ports of a kind, normalizing the deprecated hasOutput flag. */
+export function nodeOutputPorts(def: NodeKindDef): PortDef[] {
+  if (def.outputs) return def.outputs;
+  if (def.hasOutput === false) return [];
+  return [{ id: 'out' }];
 }
 
 /** The registry is the single source of truth for what nodes exist. */
@@ -156,8 +168,10 @@ export interface GraphNode {
 
 export interface GraphEdge {
   id: string;
-  /** source node id (its output port) */
+  /** source node id */
   from: string;
+  /** which output port on the source (default "out") */
+  fromPort?: string;
   /** target node id */
   to: string;
   /** which input port on the target */
@@ -295,7 +309,13 @@ export function parseGraphSchema(code: string): GraphParseResult {
           inputs: (t.inputs as unknown[])
             .filter((p): p is Record<string, unknown> => isRecord(p) && typeof p.id === 'string')
             .map(p => ({ id: p.id as string, ...(typeof p.label === 'string' ? { label: p.label } : {}) })),
-          hasOutput: t.hasOutput !== false,
+          ...(Array.isArray(t.outputs)
+            ? {
+                outputs: (t.outputs as unknown[])
+                  .filter((p): p is Record<string, unknown> => isRecord(p) && typeof p.id === 'string')
+                  .map(p => ({ id: p.id as string, ...(typeof p.label === 'string' ? { label: p.label } : {}) })),
+              }
+            : { hasOutput: t.hasOutput !== false }),
           ...(Array.isArray(t.params) ? { params: t.params as ParamDef[] } : {}),
           ...(typeof t.expression === 'string' ? { expression: t.expression } : {}),
           ...(typeof t.swift === 'string' ? { swift: t.swift } : {}),
@@ -340,7 +360,13 @@ export function parseGraphSchema(code: string): GraphParseResult {
       return;
     }
     edgeInputs.add(inputKey);
-    edges.push({ id: typeof e.id === 'string' ? e.id : `e${i}`, from: e.from, to: e.to, toPort: e.toPort });
+    edges.push({
+      id: typeof e.id === 'string' ? e.id : `e${i}`,
+      from: e.from,
+      ...(typeof e.fromPort === 'string' ? { fromPort: e.fromPort } : {}),
+      to: e.to,
+      toPort: e.toPort,
+    });
   });
 
   if (errors.length > 0) {
@@ -422,6 +448,8 @@ export function evalExpression(expr: string, scope: Record<string, number>): num
 /**
  * Evaluate all node outputs. Cycle-safe: nodes in a cycle evaluate to 0.
  * Unknown kinds evaluate to 0 with a notice (forward compatibility).
+ * Values are keyed "nodeId:port"; each node's primary output is also
+ * aliased under plain "nodeId" for simple display.
  * Time-varying sources (osc/timer) are not ticked here; they require the
  * optional renderLoop feature and will plug into this same function.
  */
@@ -433,19 +461,20 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
   const inputOf = (nodeId: string, port: string, visiting: Set<string>): number => {
     const edge = graph.edges.find(e => e.to === nodeId && e.toPort === port);
     if (!edge) return 0;
-    return evalNode(edge.from, visiting);
+    return evalNode(edge.from, edge.fromPort ?? 'out', visiting);
   };
 
-  const evalNode = (nodeId: string, visiting: Set<string>): number => {
-    if (nodeId in values) return values[nodeId];
+  const evalNode = (nodeId: string, outPort: string, visiting: Set<string>): number => {
+    const cacheKey = `${nodeId}:${outPort}`;
+    if (cacheKey in values) return values[cacheKey];
     const node = byId.get(nodeId);
     if (!node) return 0;
-    if (visiting.has(nodeId)) {
+    if (visiting.has(cacheKey)) {
       const msg = `Cycle detected at node "${node.label ?? node.id}"`;
       if (!errors.includes(msg)) errors.push(msg);
       return 0;
     }
-    visiting.add(nodeId);
+    visiting.add(cacheKey);
     let result = 0;
     switch (node.kind) {
       case 'const': {
@@ -497,12 +526,22 @@ export function evaluateGraph(graph: GraphSchema): GraphEvalResult {
         break;
       }
     }
-    visiting.delete(nodeId);
-    values[nodeId] = result;
+    visiting.delete(cacheKey);
+    values[cacheKey] = result;
+    if (!(nodeId in values)) values[nodeId] = result;
     return result;
   };
 
-  graph.nodes.forEach(n => evalNode(n.id, new Set()));
+  graph.nodes.forEach(n => {
+    const def = defForGraph(graph, n.kind);
+    const outs = def ? nodeOutputPorts(def) : [{ id: 'out' }];
+    if (outs.length === 0) {
+      // Sinks: evaluate their display value (e.g. output node's input)
+      evalNode(n.id, 'out', new Set());
+    } else {
+      outs.forEach(p => evalNode(n.id, p.id, new Set()));
+    }
+  });
   return { values, errors };
 }
 

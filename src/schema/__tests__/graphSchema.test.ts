@@ -152,7 +152,7 @@ describe('evaluateGraph', () => {
           title: 'Hypotenuse',
           family: 'custom',
           inputs: [{ id: 'a' }, { id: 'b' }],
-          hasOutput: true,
+          outputs: [{ id: 'out' }],
           expression: '(a * a) + (b * b)',
         },
       ],
@@ -169,6 +169,41 @@ describe('evaluateGraph', () => {
     const { values, errors } = evaluateGraph(graph);
     expect(errors).toEqual([]);
     expect(values.h).toBe(25);
+  });
+
+  it('resolves wires from named output ports', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      customTypes: [
+        {
+          kind: 'custom_pair',
+          title: 'Pair',
+          family: 'custom',
+          inputs: [{ id: 'a' }, { id: 'b' }],
+          outputs: [{ id: 'sum' }, { id: 'product' }],
+          expression: 'a + b', // expression lane defines all outputs for now
+        },
+      ],
+      nodes: [
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 3 } },
+        { id: 'b', kind: 'const', x: 0, y: 0, params: { value: 4 } },
+        { id: 'p', kind: 'custom_pair', x: 0, y: 0 },
+        { id: 'o1', kind: 'output', x: 0, y: 0 },
+        { id: 'o2', kind: 'output', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 'a', to: 'p', toPort: 'a' },
+        { id: 'e2', from: 'b', to: 'p', toPort: 'b' },
+        { id: 'e3', from: 'p', fromPort: 'sum', to: 'o1', toPort: 'v' },
+        { id: 'e4', from: 'p', fromPort: 'product', to: 'o2', toPort: 'v' },
+      ],
+    };
+    const { values, errors } = evaluateGraph(graph);
+    expect(errors).toEqual([]);
+    expect(values['p:sum']).toBe(7);
+    expect(values['p:product']).toBe(7);
+    expect(values.o1).toBe(7);
+    expect(values.o2).toBe(7);
   });
 });
 

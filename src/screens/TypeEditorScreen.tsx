@@ -16,6 +16,7 @@ import {
   PortDef,
   ParamDef,
   NODE_REGISTRY,
+  nodeOutputPorts,
   parseGraphSchema,
   createStarterGraph,
   evalExpression,
@@ -29,7 +30,7 @@ const newTypeDraft = (): NodeKindDef => ({
   title: '',
   family: 'custom',
   inputs: [{ id: 'a' }, { id: 'b' }],
-  hasOutput: true,
+  outputs: [{ id: 'out' }],
   params: [],
   expression: 'a + b',
   swift: 'a + b',
@@ -50,6 +51,14 @@ const TypeForm: React.FC<TypeFormProps> = ({ draft, onChange, onSave, onDelete, 
     onChange({
       ...draft,
       inputs: draft.inputs.map((p, j) => (j === i ? { ...p, ...updates } : p)),
+    });
+  };
+
+  const outputs = nodeOutputPorts(draft);
+  const updateOutput = (i: number, updates: Partial<PortDef>) => {
+    onChange({
+      ...draft,
+      outputs: outputs.map((p, j) => (j === i ? { ...p, ...updates } : p)),
     });
   };
 
@@ -76,15 +85,41 @@ const TypeForm: React.FC<TypeFormProps> = ({ draft, onChange, onSave, onDelete, 
         placeholderTextColor="#999"
       />
 
-      <View style={styles.rowBetween}>
-        <Text style={styles.formLabel}>Has output port</Text>
-        <TouchableOpacity
-          style={[styles.toggle, draft.hasOutput && styles.toggleOn]}
-          onPress={() => onChange({ ...draft, hasOutput: !draft.hasOutput })}
-        >
-          <Text style={styles.toggleText}>{draft.hasOutput ? 'ON' : 'OFF'}</Text>
-        </TouchableOpacity>
-      </View>
+      <Text style={styles.formLabel}>Outputs</Text>
+      {outputs.map((p, i) => (
+        <View key={i} style={styles.listRow}>
+          <TextInput
+            style={[styles.input, styles.flexInput]}
+            value={p.id}
+            onChangeText={t => updateOutput(i, { id: t })}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="port id"
+            placeholderTextColor="#999"
+          />
+          <TextInput
+            style={[styles.input, styles.flexInput]}
+            value={p.label ?? ''}
+            onChangeText={t => updateOutput(i, { label: t })}
+            placeholder="label (optional)"
+            placeholderTextColor="#999"
+          />
+          <TouchableOpacity
+            onPress={() => onChange({ ...draft, outputs: outputs.filter((_, j) => j !== i) })}
+            hitSlop={8}
+          >
+            <Text style={styles.rowDelete}>✕</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
+      <TouchableOpacity
+        style={styles.addRowBtn}
+        onPress={() =>
+          onChange({ ...draft, outputs: [...outputs, { id: `out${outputs.length + 1}` }] })
+        }
+      >
+        <Text style={styles.addRowBtnText}>+ Add output</Text>
+      </TouchableOpacity>
 
       <Text style={styles.formLabel}>Inputs</Text>
       {draft.inputs.map((p, i) => (
@@ -194,7 +229,7 @@ const TypeForm: React.FC<TypeFormProps> = ({ draft, onChange, onSave, onDelete, 
         <Text style={styles.addRowBtnText}>+ Add parameter</Text>
       </TouchableOpacity>
 
-      {draft.hasOutput && (
+      {outputs.length > 0 && (
         <>
           <Text style={styles.formLabel}>
             Expression (uses: {availableNames.join(', ') || 'nothing'})
@@ -297,7 +332,7 @@ const TypeEditorScreen: React.FC<NavigationProps> = ({ route }) => {
       if (!IDENT_RE.test(id)) return `"${id}" isn't a valid identifier (letters, digits, _; no spaces)`;
     }
     if (new Set(ids).size !== ids.length) return 'Input and parameter ids must be unique';
-    if (d.hasOutput) {
+    if (nodeOutputPorts(d).length > 0) {
       if (!d.expression?.trim()) return 'Expression is required when the type has an output';
       const scope: Record<string, number> = {};
       d.inputs.forEach(p => { scope[p.id] = 1; });
@@ -560,21 +595,6 @@ const styles = StyleSheet.create({
   },
   expressionInput: { fontFamily: 'Courier New' },
   swiftInput: { minHeight: 72, textAlignVertical: 'top' },
-  rowBetween: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 8,
-    marginBottom: 4,
-  },
-  toggle: {
-    backgroundColor: '#e0e0e0',
-    borderRadius: 6,
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-  },
-  toggleOn: { backgroundColor: '#34C759' },
-  toggleText: { fontSize: 13, fontWeight: '700', color: '#333' },
   listRow: { flexDirection: 'row', alignItems: 'center' },
   flexInput: { flex: 1, marginRight: 8 },
   rowDelete: { fontSize: 13, color: '#FF3B30', fontWeight: '700', padding: 4 },
