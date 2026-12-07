@@ -148,17 +148,31 @@ const NodeView: React.FC<NodeViewProps> = ({
 
   const composed = useRef(Gesture.Exclusive(drag, tap)).current;
 
-  // Wire-drag gesture on an output port: a Pan that blocks the canvas pan,
-  // starts the wire on touch-down, reports drag position for hit-testing,
-  // and completes the wire on release over an input port.
-  const wireOutGesture = (nodeId: string, port: string) =>
-    Gesture.Pan()
+  // Wire-drag gesture on an output port: a Pan (with a small activation
+  // threshold so quick taps fall through to the tap gesture) that blocks
+  // the canvas pan. Coordinates are derived from the port's canvas position
+  // plus the pan translation — independent of the viewport's screen offset.
+  const wireOutGesture = (nodeId: string, port: string) => {
+    const startPos = portPosition(node, port, def, 'out');
+    const wirePan = Gesture.Pan()
       .runOnJS(true)
-      .minDistance(0)
+      .minDistance(6)
       .blocksExternalGesture(canvasPanGesture)
       .onStart(() => onWireStart(nodeId, port))
-      .onUpdate(e => onWireMove(e.absoluteX, e.absoluteY))
+      .onUpdate(e =>
+        onWireMove(
+          startPos.x + e.translationX / zoomRef.current,
+          startPos.y + e.translationY / zoomRef.current
+        )
+      )
       .onEnd(() => onWireDrop());
+    const wireTap = Gesture.Tap()
+      .runOnJS(true)
+      .onEnd((_e, success) => {
+        if (success) onPortPress(nodeId, port, 'out');
+      });
+    return Gesture.Exclusive(wirePan, wireTap);
+  };
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
@@ -350,6 +364,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [pendingFrom, setPendingFrom] = useState<{ nodeId: string; port: string } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [placingKind, setPlacingKind] = useState<string | null>(null);
+  const placingKindRef = useRef<string | null>(null);
+  placingKindRef.current = placingKind;
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(1);
@@ -419,8 +435,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       .runOnJS(true)
       .onEnd((e, success) => {
         if (!success) return;
-        if (placingKind) {
-          addNodeAt(placingKind, e.x - NODE_W / 2, e.y - 20);
+        const kind = placingKindRef.current;
+        if (kind) {
+          addNodeAtRef.current(kind, e.x - NODE_W / 2, e.y - 20);
           setPlacingKind(null);
         } else {
           setSelectedNodeId(null);
@@ -428,8 +445,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom: scale about the viewport center so zooming never drifts
-  // toward a corner. We adjust offset by the center-anchored scale shift.
+  // Pinch zoom. RN scales views about their CENTER (not top-left), so the
+  // offset correction uses the canvas center (CANVAS_W/2, CANVAS_H/2).
+  // Anchor: the canvas point at the viewport center stays put while scaling.
   const viewportSize = useRef({ w: 360, h: 600 });
   const pinchGesture = useRef(
     Gesture.Pinch()
@@ -438,18 +456,19 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         pinchStart.current = zoomRef.current;
       })
       .onUpdate(e => {
-        const prev = zoomRef.current;
-        const next = Math.min(2, Math.max(0.4, pinchStart.current * e.scale));
-        if (next !== prev) {
-          const ratio = next / prev;
+        const z0 = zoomRef.current;
+        const z1 = Math.min(2, Math.max(0.4, pinchStart.current * e.scale));
+        if (z1 !== z0) {
           const cur = offsetRef.current;
-          const cx = viewportSize.current.w / 2;
-          const cy = viewportSize.current.h / 2;
+          const vx = viewportSize.current.w / 2;
+          const vy = viewportSize.current.h / 2;
+          // off1 = off0 + (V - C - off0) * (1 - z1/z0), C = canvas center
+          const k = 1 - z1 / z0;
           setOffset({
-            x: clampX(cx - (cx - cur.x) * ratio),
-            y: clampY(cy - (cy - cur.y) * ratio),
+            x: clampX(cur.x + (vx - CANVAS_W / 2 - cur.x) * k),
+            y: clampY(cur.y + (vy - CANVAS_H / 2 - cur.y) * k),
           });
-          setZoom(next);
+          setZoom(z1);
         }
       })
   ).current;
@@ -462,7 +481,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   const defOf = (kind: string): NodeKindDef =>
     defForGraph(graph, kind) ?? FALLBACK_DEF(kind);
-
   const allTypeDefs: NodeKindDef[] = [
     ...Object.values(NODE_REGISTRY),
     ...(graph.customTypes ?? []),
@@ -493,6 +511,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     };
     commit({ ...graph, nodes: [...graph.nodes, node] });
   };
+  const addNodeAtRef = useRef(addNodeAt);
+  addNodeAtRef.current = addNodeAt;
 
   const moveNode = (id: string, x: number, y: number) => {
     setGraph(prev => ({
@@ -567,15 +587,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     setWireTarget(null);
   };
 
-  const handleWireMove = (absX: number, absY: number) => {
+  const handleWireMove = (canvasX: number, canvasY: number) => {
     if (!wireDrag.current) return;
-    // Convert absolute (screen) to canvas coords
-    const cx = (absX - offsetRef.current.x) / zoomRef.current;
-    const cy = (absY - offsetRef.current.y) / zoomRef.current;
     let found: { nodeId: string; port: string } | null = null;
     inputPortPositions.current.forEach((pos, key) => {
-      const dist = Math.hypot(pos.x - cx, pos.y - cy);
-      if (dist < 30 / zoomRef.current) {
+      const dist = Math.hypot(pos.x - canvasX, pos.y - canvasY);
+      if (dist < 40) {
         const [nodeId, port] = key.split(':');
         found = { nodeId, port };
       }
