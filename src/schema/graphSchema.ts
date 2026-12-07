@@ -20,6 +20,12 @@ export type NodeFamily = 'source' | 'transform' | 'state' | 'sink' | 'config' | 
 export interface PortDef {
   id: string;
   label?: string;
+  /**
+   * Wire semantics. "value" ports carry a continuous number; "pulse"
+   * ports carry an event serial that increments each time the event fires
+   * (edge-triggered). Documentary for now; drives validation later.
+   */
+  signal?: 'value' | 'pulse';
 }
 
 export interface ParamDef {
@@ -129,6 +135,56 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
       { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
     ],
     swift: '// renders a TextField; length from @State text.count',
+  },
+  button: {
+    kind: 'button',
+    title: 'Button',
+    family: 'source',
+    inputs: [],
+    outputs: [{ id: 'pressed', label: 'Pressed', signal: 'pulse' }],
+    params: [
+      { id: 'label', type: 'string', label: 'Label', default: 'Button' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// renders a Button; emits a press event',
+  },
+  counter: {
+    kind: 'counter',
+    title: 'Counter',
+    family: 'state',
+    inputs: [
+      { id: 'trigger', label: 'Trigger', signal: 'pulse' },
+      { id: 'reset', label: 'Reset', signal: 'pulse' },
+    ],
+    outputs: [{ id: 'count', label: 'Count' }],
+    params: [{ id: 'step', type: 'number', label: 'Step', default: 1 }],
+    swift: '// @State count; trigger increments by step, reset zeroes',
+  },
+  store: {
+    kind: 'store',
+    title: 'Store',
+    family: 'state',
+    inputs: [
+      { id: 'value', label: 'Value' },
+      { id: 'trigger', label: 'Capture', signal: 'pulse' },
+    ],
+    outputs: [{ id: 'value', label: 'Value' }],
+    params: [{ id: 'initial', type: 'number', label: 'Initial', default: 0 }],
+    swift: '// @State held value; latched from input on trigger',
+  },
+  label: {
+    kind: 'label',
+    title: 'Label',
+    family: 'sink',
+    inputs: [{ id: 'v', label: 'Value' }],
+    outputs: [],
+    params: [
+      { id: 'title', type: 'string', label: 'Title', default: '' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// Text showing the wired value',
   },
   output: {
     kind: 'output',
@@ -415,14 +471,33 @@ export interface GraphEvalResult {
   /** value at each node's output port, keyed "nodeId:port" (+ "nodeId" alias) */
   values: Record<string, number>;
   errors: string[];
+  /**
+   * State-family nodes' next latched state, computed purely from the
+   * runtime's previous `held` plus current inputs. The runtime applies
+   * this after evaluation (idempotent — re-evaluating with it is stable).
+   */
+  held?: Record<string, HeldState>;
+}
+
+/** Latched state for state-family nodes (counter/store), persisted by the runtime between evaluations. */
+export interface HeldState {
+  value: number;
+  /** highest trigger serial already consumed */
+  trigger: number;
+  /** highest reset serial already consumed */
+  reset: number;
 }
 
 /** Live interaction state for event-source nodes, fed in by the runtime. */
 export interface GraphRuntimeState {
-  /** tap node id -> tap count */
+  /** button node id -> press serial (increments per press) */
+  pulses?: Record<string, number>;
+  /** legacy tap node id -> tap count */
   taps?: Record<string, number>;
   /** textinput node id -> current text */
   texts?: Record<string, string>;
+  /** counter/store node id -> latched state from the previous evaluation */
+  held?: Record<string, HeldState>;
 }
 
 /**
@@ -490,6 +565,7 @@ export function evalExpression(expr: string, scope: Record<string, number>): num
 export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): GraphEvalResult {
   const values: Record<string, number> = {};
   const errors: string[] = [];
+  const nextHeld: Record<string, HeldState> = {};
   const byId = new Map(graph.nodes.map(n => [n.id, n]));
 
   const inputOf = (nodeId: string, port: string, visiting: Set<string>): number => {
@@ -536,8 +612,51 @@ export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): 
       case 'tap':
         result = runtime?.taps?.[nodeId] ?? 0;
         break;
+      case 'button':
+        // Pulse ports carry the press serial; wired into math it reads as a count.
+        result = runtime?.pulses?.[nodeId] ?? 0;
+        break;
+      case 'counter': {
+        const trig = inputOf(nodeId, 'trigger', visiting);
+        const rst = inputOf(nodeId, 'reset', visiting);
+        const stepParam = node.params?.step;
+        const step = typeof stepParam === 'number' ? stepParam : 1;
+        const prev = runtime?.held?.[nodeId] ?? { value: 0, trigger: 0, reset: 0 };
+        let value = prev.value;
+        let trigger = prev.trigger;
+        let resetSeen = prev.reset;
+        if (rst > resetSeen) {
+          value = 0;
+          resetSeen = rst;
+        }
+        if (trig > trigger) {
+          value += step;
+          trigger = trig;
+        }
+        nextHeld[nodeId] = { value, trigger, reset: resetSeen };
+        result = value;
+        break;
+      }
+      case 'store': {
+        const trig = inputOf(nodeId, 'trigger', visiting);
+        const initParam = node.params?.initial;
+        const initial = typeof initParam === 'number' ? initParam : 0;
+        const prev = runtime?.held?.[nodeId] ?? { value: initial, trigger: 0, reset: 0 };
+        let value = prev.value;
+        let trigger = prev.trigger;
+        if (trig > trigger) {
+          value = inputOf(nodeId, 'value', visiting);
+          trigger = trig;
+        }
+        nextHeld[nodeId] = { value, trigger, reset: prev.reset };
+        result = value;
+        break;
+      }
       case 'textinput':
         result = (runtime?.texts?.[nodeId] ?? '').length;
+        break;
+      case 'label':
+        result = inputOf(nodeId, 'v', visiting);
         break;
       case 'config':
         // App-level settings node; contributes no value.
@@ -582,7 +701,11 @@ export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): 
       outs.forEach(p => evalNode(n.id, p.id, new Set()));
     }
   });
-  return { values, errors };
+  return {
+    values,
+    errors,
+    ...(Object.keys(nextHeld).length > 0 ? { held: nextHeld } : {}),
+  };
 }
 
 export function createStarterGraph(): GraphSchema {

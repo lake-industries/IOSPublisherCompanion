@@ -170,6 +170,74 @@ describe('evaluateGraph', () => {
     expect(active.values.out2).toBe(5);
   });
 
+  it('counts button pulses edge-triggered across evaluations', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'b', kind: 'button', x: 0, y: 0 },
+        { id: 'c', kind: 'counter', x: 0, y: 0 },
+      ],
+      edges: [{ id: 'e1', from: 'b', fromPort: 'pressed', to: 'c', toPort: 'trigger' }],
+    };
+    // First press
+    const r1 = evaluateGraph(graph, { pulses: { b: 1 } });
+    expect(r1.values.c).toBe(1);
+    // Same serial re-evaluated (re-render): no double count
+    const r1b = evaluateGraph(graph, { pulses: { b: 1 }, held: r1.held });
+    expect(r1b.values.c).toBe(1);
+    // Second press
+    const r2 = evaluateGraph(graph, { pulses: { b: 2 }, held: r1.held });
+    expect(r2.values.c).toBe(2);
+  });
+
+  it('counter reset zeroes on a reset pulse', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'b', kind: 'button', x: 0, y: 0 },
+        { id: 'r', kind: 'button', x: 0, y: 0 },
+        { id: 'c', kind: 'counter', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 'b', fromPort: 'pressed', to: 'c', toPort: 'trigger' },
+        { id: 'e2', from: 'r', fromPort: 'pressed', to: 'c', toPort: 'reset' },
+      ],
+    };
+    const counted = evaluateGraph(graph, { pulses: { b: 3 } });
+    expect(counted.values.c).toBe(3);
+    const reset = evaluateGraph(graph, {
+      pulses: { b: 3, r: 1 },
+      held: counted.held,
+    });
+    expect(reset.values.c).toBe(0);
+  });
+
+  it('store latches the input on trigger and holds it after', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'src', kind: 'const', x: 0, y: 0, params: { value: 42 } },
+        { id: 'b', kind: 'button', x: 0, y: 0 },
+        { id: 's', kind: 'store', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 'src', to: 's', toPort: 'value' },
+        { id: 'e2', from: 'b', fromPort: 'pressed', to: 's', toPort: 'trigger' },
+      ],
+    };
+    // Before any trigger: initial value
+    const idle = evaluateGraph(graph);
+    expect(idle.values.s).toBe(0);
+    // Trigger: latch 42
+    const latched = evaluateGraph(graph, { pulses: { b: 1 } });
+    expect(latched.values.s).toBe(42);
+    // Input changes without a new pulse: still 42
+    const graph2: GraphSchema = JSON.parse(JSON.stringify(graph));
+    graph2.nodes[0].params = { value: 7 };
+    const heldAfter = evaluateGraph(graph2, { pulses: { b: 1 }, held: latched.held });
+    expect(heldAfter.values.s).toBe(42);
+  });
+
   it('evaluates custom types from in-document definitions', () => {
     const graph: GraphSchema = {
       format: 'ipc-graph@2',

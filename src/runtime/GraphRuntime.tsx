@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
   GraphSchema,
   GraphNode,
   GraphRuntimeState,
+  HeldState,
   evaluateGraph,
 } from '../schema/graphSchema';
 
@@ -25,22 +26,37 @@ interface GraphRuntimeProps {
  * tap.count into math updates outputs on every interaction.
  */
 const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
+  const [pulses, setPulses] = useState<Record<string, number>>({});
   const [taps, setTaps] = useState<Record<string, number>>({});
   const [texts, setTexts] = useState<Record<string, string>>({});
+  const [held, setHeld] = useState<Record<string, HeldState>>({});
 
-  const runtimeState: GraphRuntimeState = useMemo(() => ({ taps, texts }), [taps, texts]);
-  const { values, errors } = useMemo(
+  const runtimeState: GraphRuntimeState = useMemo(
+    () => ({ pulses, taps, texts, held }),
+    [pulses, taps, texts, held]
+  );
+  const { values, errors, held: nextHeld } = useMemo(
     () => evaluateGraph(schema, runtimeState),
     [schema, runtimeState]
   );
+
+  // Apply latched state computed by the evaluator. nextHeld is a pure
+  // function of held + inputs, so this converges after one application.
+  useEffect(() => {
+    if (nextHeld && JSON.stringify(nextHeld) !== JSON.stringify(held)) {
+      setHeld(nextHeld);
+    }
+  }, [nextHeld, held]);
 
   const configNode = schema.nodes.find(n => n.kind === 'config');
   const layout = String(configNode?.params?.layout ?? 'stack');
   const appType = String(configNode?.params?.appType ?? 'app');
   const renderLoopOn = Boolean(configNode?.params?.renderLoop ?? false);
 
-  const isInteractive = (n: GraphNode) => n.kind === 'tap' || n.kind === 'textinput';
-  const controls = schema.nodes.filter(isInteractive);
+  const isControl = (n: GraphNode) =>
+    n.kind === 'tap' || n.kind === 'button' || n.kind === 'textinput';
+  const controls = schema.nodes.filter(isControl);
+  const labels = schema.nodes.filter(n => n.kind === 'label');
   const outputs = schema.nodes.filter(n => n.kind === 'output');
 
   const positioned = (n: GraphNode) =>
@@ -54,13 +70,16 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
       : undefined;
 
   const renderControl = (n: GraphNode) => {
-    if (n.kind === 'tap') {
-      const count = taps[n.id] ?? 0;
+    if (n.kind === 'tap' || n.kind === 'button') {
+      const count = (n.kind === 'button' ? pulses[n.id] : taps[n.id]) ?? 0;
+      const bump = (n.kind === 'button' ? setPulses : setTaps) as React.Dispatch<
+        React.SetStateAction<Record<string, number>>
+      >;
       return (
         <TouchableOpacity
           key={n.id}
           style={[styles.tapButton, positioned(n)]}
-          onPress={() => setTaps(prev => ({ ...prev, [n.id]: (prev[n.id] ?? 0) + 1 }))}
+          onPress={() => bump(prev => ({ ...prev, [n.id]: (prev[n.id] ?? 0) + 1 }))}
         >
           <Text style={styles.tapButtonText}>{String(n.params?.label ?? 'Tap')}</Text>
           <Text style={styles.tapCount}>{count}</Text>
@@ -82,6 +101,16 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     return null;
   };
 
+  const renderLabel = (n: GraphNode) => (
+    <View key={n.id} style={[styles.labelWrap, positioned(n)]}>
+      <Text style={styles.labelText}>
+        {String(n.params?.title ?? '')}
+        {String(n.params?.title ?? '') ? ' ' : ''}
+        {String(values[n.id] ?? 0)}
+      </Text>
+    </View>
+  );
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -89,7 +118,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     </View>
   );
 
-  const isEmpty = controls.length === 0 && outputs.length === 0;
+  const isEmpty = controls.length === 0 && labels.length === 0 && outputs.length === 0;
 
   return (
     <View style={styles.container}>
@@ -100,17 +129,19 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
         <View style={styles.emptyState}>
           <Text style={styles.emptyText}>Nothing to run yet</Text>
           <Text style={styles.emptySubtext}>
-            Add Tap, Text Input, or Output nodes in the Node Lab tab
+            Add Button, Text Input, Label, or Output nodes in the Node Lab tab
           </Text>
         </View>
       ) : layout === 'canvas' ? (
         <View style={styles.canvasArea}>
           {controls.map(renderControl)}
+          {labels.map(renderLabel)}
           {outputs.map(renderOutputCard)}
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
           {controls.map(renderControl)}
+          {labels.map(renderLabel)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
       )}
@@ -197,6 +228,15 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: '#000',
     marginBottom: 10,
+  },
+  labelWrap: {
+    marginBottom: 10,
+    minWidth: 60,
+  },
+  labelText: {
+    fontSize: 18,
+    color: '#000',
+    fontWeight: '500',
   },
   outputCard: {
     backgroundColor: '#f5f9ff',
