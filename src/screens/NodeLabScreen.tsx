@@ -588,24 +588,23 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         </View>
       </GestureDetector>
 
-        {/* Zoom controls */}
-        <View style={styles.zoomControls}>
-          <TouchableOpacity
-            style={styles.zoomBtn}
-            onPress={() => setZoom(z => Math.min(2, Math.round((z + 0.25) * 100) / 100))}
-          >
-            <Text style={styles.zoomBtnText}>+</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.zoomBtn} onPress={() => setZoom(1)}>
-            <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.zoomBtn}
-            onPress={() => setZoom(z => Math.max(0.4, Math.round((z - 0.25) * 100) / 100))}
-          >
-            <Text style={styles.zoomBtnText}>−</Text>
-          </TouchableOpacity>
-        </View>
+      {/* Zoom controls */}
+      <View style={styles.zoomControls}>
+        <TouchableOpacity
+          style={styles.zoomBtn}
+          onPress={() => setZoom(z => Math.min(2, Math.round((z + 0.25) * 100) / 100))}
+        >
+          <Text style={styles.zoomBtnText}>+</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.zoomBtn} onPress={() => setZoom(1)}>
+          <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.zoomBtn}
+          onPress={() => setZoom(z => Math.max(0.4, Math.round((z - 0.25) * 100) / 100))}
+        >
+          <Text style={styles.zoomBtnText}>−</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Node inspector */}
