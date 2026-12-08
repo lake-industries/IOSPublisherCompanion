@@ -964,10 +964,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     wireActiveRef.current = true;
     setPendingFrom({ nodeId, port });
     setWireTarget(null);
-    // Drawing a wire deselects: the selection outline shouldn't flash or
-    // shift the node mid-gesture
-    setSelectedNodeId(null);
-    setInspectorOpen(false);
+    // Keep current selection during wiring: the border is constant-width so
+    // it doesn't shift the node, and keeping context is less disorienting.
   }, []);
 
   const handleWireMove = useCallback((canvasX: number, canvasY: number) => {
