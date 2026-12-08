@@ -2,78 +2,43 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
-  TextInput,
+  ScrollView,
   StyleSheet,
   TouchableOpacity,
-  Alert,
-  Keyboard,
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
-import { STARTER_SCHEMA } from '../schema/appSchema';
-import { validateProjectCode } from '../schema/projectCode';
+import { exportProjectSwift } from '../schema/exportSwift';
 import { NavigationProps } from '../types';
 
+/**
+ * Swift Preview: read-only generated SwiftUI for the selected graph project.
+ * Replaces the old raw-JSON editor; shows what the graph compiles to.
+ */
 const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
-  const { projects, updateProject } = useProjects();
+  const { projects } = useProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [code, setCode] = useState('');
+
+  const selectedProject =
+    projects.find(p => p.id === selectedProjectId) ??
+    (projects.length > 0 ? projects[0] : undefined);
 
   useEffect(() => {
     if (projects.length > 0 && !selectedProjectId) {
       setSelectedProjectId(projects[0].id);
-      setCode(projects[0].code);
     }
   }, [projects, selectedProjectId]);
 
-  const handleProjectChange = (projectId: string) => {
-    const project = projects.find(p => p.id === projectId);
-    if (project) {
-      setSelectedProjectId(projectId);
-      setCode(project.code);
-    }
-  };
-
-  const handleSaveCode = async () => {
-    if (!selectedProjectId) {
-      Alert.alert('Error', 'No project selected');
-      return;
-    }
-
-    const result = validateProjectCode(code);
-    if (!result.schema) {
-      Alert.alert(
-        'Invalid app schema',
-        result.errors.slice(0, 5).join('\n') +
-          (result.errors.length > 5 ? `\n… and ${result.errors.length - 5} more` : '')
-      );
-      return;
-    }
-
-    try {
-      await updateProject(selectedProjectId, { code });
-      Alert.alert('Success', 'Code saved successfully');
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : 'Failed to save code';
-      Alert.alert('Error', errorMsg);
-    }
-  };
-
-  const handleInsertTemplate = () => {
-    Alert.alert(
-      'Insert starter template?',
-      'This replaces the current code with a working example app schema.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Insert', onPress: () => setCode(STARTER_SCHEMA) },
-      ]
-    );
-  };
+  const result = selectedProject
+    ? exportProjectSwift(selectedProject.code ?? '')
+    : null;
 
   if (projects.length === 0) {
     return (
       <View style={styles.emptyContainer}>
         <Text style={styles.emptyText}>No projects available</Text>
-        <Text style={styles.emptySubtext}>Create a project in the Projects tab to start coding</Text>
+        <Text style={styles.emptySubtext}>
+          Create a project in the Projects tab to preview its Swift
+        </Text>
       </View>
     );
   }
@@ -81,53 +46,59 @@ const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Code Editor</Text>
-        <TouchableOpacity style={styles.doneBtn} onPress={() => Keyboard.dismiss()}>
-          <Text style={styles.doneBtnText}>Done</Text>
-        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Swift Preview</Text>
       </View>
 
       <View style={styles.projectSelector}>
         <Text style={styles.selectorLabel}>Project:</Text>
-        <View style={styles.projectOptions}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           {projects.map(project => (
             <TouchableOpacity
               key={project.id}
               style={[
                 styles.projectOption,
-                selectedProjectId === project.id && styles.projectOptionActive,
+                selectedProject?.id === project.id && styles.projectOptionActive,
               ]}
-              onPress={() => handleProjectChange(project.id)}
+              onPress={() => setSelectedProjectId(project.id)}
             >
               <Text
                 style={[
                   styles.projectOptionText,
-                  selectedProjectId === project.id && styles.projectOptionTextActive,
+                  selectedProject?.id === project.id && styles.projectOptionTextActive,
                 ]}
               >
                 {project.name}
               </Text>
             </TouchableOpacity>
           ))}
-        </View>
+        </ScrollView>
       </View>
 
-      <TextInput
-        style={styles.editor}
-        multiline
-        value={code}
-        onChangeText={setCode}
-        placeholder='App schema (JSON, format "ipc-app@1") — tap "Insert starter template" for a working example'
-        placeholderTextColor="#999"
-      />
+      {result && !result.isGraph && (
+        <View style={styles.noticeBar}>
+          <Text style={styles.noticeText}>
+            This project is an app-schema (ipc-app@1). Graph projects (built in
+            the Node Lab) export to Swift.
+          </Text>
+        </View>
+      )}
+      {result && result.errors.length > 0 && result.isGraph && (
+        <View style={styles.noticeBar}>
+          <Text style={styles.noticeText}>{result.errors.join(' · ')}</Text>
+        </View>
+      )}
 
-      <View style={styles.buttonRow}>
-        <TouchableOpacity style={styles.templateButton} onPress={handleInsertTemplate}>
-          <Text style={styles.templateButtonText}>Insert starter template</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.saveButton} onPress={handleSaveCode}>
-          <Text style={styles.saveButtonText}>Save Code</Text>
-        </TouchableOpacity>
+      <ScrollView style={styles.codeScroll} contentContainerStyle={styles.codeContent}>
+        <Text style={styles.code} selectable>
+          {result?.swift || '// nothing to preview'}
+        </Text>
+      </ScrollView>
+
+      <View style={styles.footer}>
+        <Text style={styles.footerText}>
+          Read-only preview of the generated SwiftUI. Editable Swift with a
+          two-way bridge is a future direction.
+        </Text>
       </View>
     </View>
   );
@@ -142,6 +113,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 24,
   },
   emptyText: {
     fontSize: 16,
@@ -152,28 +124,15 @@ const styles = StyleSheet.create({
   emptySubtext: {
     fontSize: 14,
     color: '#666',
+    textAlign: 'center',
   },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     paddingHorizontal: 16,
     paddingTop: 16,
     paddingBottom: 8,
     backgroundColor: '#fff',
     borderBottomWidth: 1,
     borderBottomColor: '#e0e0e0',
-  },
-  doneBtn: {
-    backgroundColor: '#007AFF',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  doneBtnText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '600',
   },
   headerTitle: {
     fontSize: 28,
@@ -182,7 +141,7 @@ const styles = StyleSheet.create({
   },
   projectSelector: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
     backgroundColor: '#f5f5f5',
     borderBottomWidth: 1,
     borderBottomColor: '#e0e0e0',
@@ -191,11 +150,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: '#666',
-    marginBottom: 8,
-  },
-  projectOptions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+    marginBottom: 6,
   },
   projectOption: {
     backgroundColor: '#fff',
@@ -203,7 +158,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     marginRight: 8,
-    marginBottom: 8,
     borderWidth: 1,
     borderColor: '#ddd',
   },
@@ -219,46 +173,41 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontWeight: '600',
   },
-  editor: {
-    flex: 1,
+  noticeBar: {
+    backgroundColor: '#FFF8F0',
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 14,
-    fontFamily: 'Courier New',
-    color: '#000',
-    textAlignVertical: 'top',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#ffe0b0',
   },
-  buttonRow: {
-    flexDirection: 'row',
-    marginHorizontal: 16,
-    marginBottom: 16,
+  noticeText: {
+    fontSize: 12,
+    color: '#b06000',
   },
-  templateButton: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#007AFF',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginRight: 8,
-  },
-  templateButtonText: {
-    color: '#007AFF',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  saveButton: {
+  codeScroll: {
     flex: 1,
-    backgroundColor: '#007AFF',
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: 'center',
+    backgroundColor: '#1e1e1e',
   },
-  saveButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '600',
+  codeContent: {
+    padding: 16,
+  },
+  code: {
+    fontFamily: 'Courier New',
+    fontSize: 12,
+    color: '#d4d4d4',
+    lineHeight: 18,
+  },
+  footer: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+    backgroundColor: '#fff',
+  },
+  footerText: {
+    fontSize: 11,
+    color: '#999',
+    textAlign: 'center',
   },
 });
 
