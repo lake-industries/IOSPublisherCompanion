@@ -268,12 +268,14 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   // Callbacks read refs so positions stay current as the node moves.
   const wireStartPos = useRef<Record<string, { x: number; y: number } | undefined>>({});
   const wireManagers = useRef<Record<string, any>>({});
-  const wireTimers = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
   const wireDownPos = useRef<Record<string, { x: number; y: number }>>({});
 
-  // Wire pan per output port, manually activated:
-  //  - slide past 6px: wire starts immediately (confident path)
-  //  - hold 600ms: wire starts, then the same touch slides it
+  // Wire pan per output port, manually activated. beginWire fires on
+  // touch-down (aura/hint confirm immediately, selection is cleared), so
+  // there is no threshold race with the node pan: a touch that starts on a
+  // port never lets the node move. Release over an input wires; release
+  // over nothing stays armed (tap-to-arm). hitSlop extends initiation into
+  // the invisible zone where the aura blooms.
   const beginWire = (portId: string) => {
     if (wireStartPos.current[portId]) return;
     wireStartPos.current[portId] = portPosition(nodeRef.current, portId, defRef.current, 'out');
@@ -288,28 +290,22 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         Gesture.Pan()
         .runOnJS(true)
         .manualActivation(true)
-        .hitSlop({ top: 30, bottom: 30, left: 20, right: 70 })
+        .hitSlop({ top: 30, bottom: 30, left: 20, right: 110 })
         .blocksExternalGesture(canvasPanGesture)
         .onTouchesDown(e => {
           const t = e.allTouches[0];
           wireDownPos.current[p.id] = { x: t?.absoluteX ?? 0, y: t?.absoluteY ?? 0 };
-          wireStartPos.current[p.id] = undefined;
-          wireTimers.current[p.id] = setTimeout(() => {
-            beginWire(p.id);
-            wireManagers.current[p.id]?.activate();
-          }, 600);
+          // Wire starts at touch-down: no threshold, no hold timer
+          beginWire(p.id);
         })
         .onTouchesMove((e, manager) => {
           wireManagers.current[p.id] = manager;
-          // GestureTouchEvent has no translation (pan hasn't activated
-          // yet); measure from the raw touch coordinates
           const d = wireDownPos.current[p.id];
           const t = e.allTouches[0];
           if (d && t && Math.hypot(t.absoluteX - d.x, t.absoluteY - d.y) > 6) {
             manager.activate();
           }
         })
-        .onStart(() => beginWire(p.id))
         .onUpdate(e => {
           const sp = wireStartPos.current[p.id];
           if (sp) {
@@ -320,11 +316,9 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           }
         })
         .onEnd(() => {
-          if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           wireDropRef.current();
         })
         .onFinalize(() => {
-          if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           setTouchingPort(null);
           wireDropRef.current();
         })
@@ -332,7 +326,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       const wireTap = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
-        .hitSlop({ top: 30, bottom: 30, left: 20, right: 70 })
+        .hitSlop({ top: 30, bottom: 30, left: 20, right: 110 })
         .onBegin(() => setTouchingPort(p.id))
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'out');
@@ -351,7 +345,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       map[p.id] = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
-        .hitSlop({ top: 20, bottom: 20, left: 60, right: 20 })
+        .hitSlop({ top: 22, bottom: 22, left: 80, right: 60 })
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'in');
         })
@@ -917,7 +911,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     let found: { nodeId: string; port: string } | null = null;
     inputPortPositions.current.forEach((pos, key) => {
       const dist = Math.hypot(pos.x - canvasX, pos.y - canvasY);
-      if (dist < 40) {
+      if (dist < 60) {
         const [nodeId, port] = key.split(':');
         found = { nodeId, port };
       }
@@ -1644,10 +1638,17 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 55,
     backgroundColor: 'rgba(52,199,89,0.16)',
   },
+  // Drop-zone aura for input ports: a horizontal bar extending from the
+  // port into the node (covering the port row) and out to the left, so
+  // there's a generous target whether the wire comes from above, below,
+  // or straight across. portHit is 40x40, port centered at (20,20).
   portAuraIn: {
-    right: 20,
-    borderTopLeftRadius: 55,
-    borderBottomLeftRadius: 55,
+    right: -60,
+    left: 20,
+    width: undefined,
+    height: 44,
+    top: -2,
+    borderRadius: 10,
     backgroundColor: 'rgba(255,149,0,0.14)',
   },
   portAuraTargeted: {
