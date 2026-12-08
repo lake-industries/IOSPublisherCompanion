@@ -891,6 +891,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     wireDrag.current = { nodeId, port };
     setPendingFrom({ nodeId, port });
     setWireTarget(null);
+    // Drawing a wire deselects: the selection outline shouldn't flash or
+    // shift the node mid-gesture
+    setSelectedNodeId(null);
+    setInspectorOpen(false);
   };
 
   const handleWireMove = (canvasX: number, canvasY: number) => {
@@ -970,15 +974,22 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         </ScrollView>
       </View>
 
-      <Text style={styles.hint} numberOfLines={2}>
-        {placingKind
+      {(() => {
+        const hintText = placingKind
           ? `Tap anywhere on the canvas to place a ${defOf(placingKind).title} node (tap the toolbar button again to cancel)`
           : pendingFrom
-            ? 'Tap an input port (left dot) to complete the wire'
+            ? 'Drag to an input port (or tap it) to complete the wire'
             : selectedNodeId
               ? 'Node selected — drag it to move · drag empty canvas to pan · tap empty canvas to release'
-              : 'Drag canvas to pan · tap a node to select it · pick a type above, then tap the canvas to place it'}
-      </Text>
+              : graph.nodes.length === 0
+                ? 'Pick a type above, then tap the canvas to place it'
+                : '';
+        return hintText ? (
+          <View pointerEvents="none" style={styles.hintOverlay}>
+            <Text style={styles.hint} numberOfLines={2}>{hintText}</Text>
+          </View>
+        ) : null;
+      })()}
 
       {(errorCount > 0 || perfCount > 0) && (
         <Text style={styles.cycleWarning}>
@@ -1373,10 +1384,18 @@ const styles = StyleSheet.create({
     color: '#999',
     paddingHorizontal: 12,
     paddingVertical: 4,
-    backgroundColor: '#f5f5f5',
-    // Fixed two-line height: hint text changes (e.g. wiring hints) must
-    // not resize the canvas and shift everything mid-gesture
-    minHeight: 32,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(245,245,245,0.88)',
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  hintOverlay: {
+    position: 'absolute',
+    // below the toolbar; floats over the canvas, never resizes it
+    top: 46,
+    left: 0,
+    right: 0,
+    zIndex: 10,
   },
   cycleWarning: {
     fontSize: 11,
@@ -1473,7 +1492,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     backgroundColor: '#fff',
     borderRadius: 8,
-    borderWidth: 1,
+    borderWidth: 2,
     borderColor: '#c8c8c8',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
@@ -1483,7 +1502,6 @@ const styles = StyleSheet.create({
   },
   nodeSelected: {
     borderColor: '#007AFF',
-    borderWidth: 2,
   },
   nodeHeader: {
     flexDirection: 'row',
