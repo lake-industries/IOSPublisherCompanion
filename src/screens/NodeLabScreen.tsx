@@ -16,6 +16,7 @@ import {
   GestureDetector,
   GestureHandlerRootView,
 } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps } from '../types';
 import {
@@ -509,6 +510,7 @@ interface EdgeViewProps {
   edge: GraphEdge;
   nodes: GraphNode[];
   defOf: (kind: string) => NodeKindDef;
+  wiringActive: boolean;
   onDelete: (id: string) => void;
 }
 
@@ -542,7 +544,7 @@ function wireStyleFor(
   return { color, dashed: sourceData !== 'number' && !coerced, coerced };
 }
 
-const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => {
+const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, wiringActive, onDelete }) => {
   const from = nodes.find(n => n.id === edge.from);
   const to = nodes.find(n => n.id === edge.to);
   if (!from || !to) return null;
@@ -556,6 +558,9 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
 
   return (
     <Pressable
+      // While a wire is being drawn, edges stay out of the way: wiring
+      // always takes precedence over wire deletion
+      pointerEvents={wiringActive ? 'none' : 'auto'}
       style={[
         styles.edgeHitbox,
         {
@@ -565,12 +570,18 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
           transform: [{ rotateZ: `${angle}rad` }],
         },
       ]}
-      onPress={() =>
-        Alert.alert('Connection', 'Delete this wire?', [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Delete', style: 'destructive', onPress: () => onDelete(edge.id) },
-        ])
-      }
+      onPress={() => {
+        const fromLabel = from.label ?? from.kind;
+        const toLabel = to.label ?? to.kind;
+        Alert.alert(
+          'Connection',
+          `${fromLabel}.${edge.fromPort ?? 'out'} → ${toLabel}.${edge.toPort}\n\nDelete this wire?`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Delete', style: 'destructive', onPress: () => onDelete(edge.id) },
+          ]
+        );
+      }}
     >
       <View
         style={[
@@ -1008,7 +1019,14 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             ]}
           >
           {graph.edges.map(e => (
-            <EdgeView key={e.id} edge={e} nodes={graph.nodes} defOf={defOf} onDelete={deleteEdge} />
+            <EdgeView
+              key={e.id}
+              edge={e}
+              nodes={graph.nodes}
+              defOf={defOf}
+              wiringActive={pendingFrom != null}
+              onDelete={deleteEdge}
+            />
           ))}
           {graph.nodes.map(n => (
             <NodeView
@@ -1133,6 +1151,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 const NodeLabScreen: React.FC<NavigationProps> = ({ navigation }) => {
   const { projects, updateProject } = useProjects();
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const insets = useSafeAreaInsets();
 
   const selectedProject = projects.find(p => p.id === selectedProjectId)
     ?? (projects.length > 0 ? projects[0] : undefined);
@@ -1167,7 +1186,7 @@ const NodeLabScreen: React.FC<NavigationProps> = ({ navigation }) => {
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingTop: insets.top }]}>
       <View style={styles.projectSelector}>
         <Text style={styles.selectorLabel}>Project:</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -1561,22 +1580,25 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     borderWidth: 2,
   },
-  // Big translucent feedback zone (~3x the hint ring) extending to the
-  // node's side so the finger never hides it. portHit is 40x40 with the
-  // port centered at (20,20).
+  // Big translucent feedback zone (~3x the hint ring) as a half-disc to
+  // the node's side so the finger never hides it. portHit is 40x40 with
+  // the port centered at (20,20).
   portAura: {
     position: 'absolute',
-    width: 110,
+    width: 60,
     height: 110,
-    borderRadius: 55,
     top: -35,
   },
   portAuraOut: {
-    left: 10,
+    left: 20,
+    borderTopRightRadius: 55,
+    borderBottomRightRadius: 55,
     backgroundColor: 'rgba(52,199,89,0.16)',
   },
   portAuraIn: {
-    right: 10,
+    right: 20,
+    borderTopLeftRadius: 55,
+    borderBottomLeftRadius: 55,
     backgroundColor: 'rgba(255,149,0,0.14)',
   },
   portAuraTargeted: {
