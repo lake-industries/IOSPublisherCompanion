@@ -17,6 +17,12 @@ import {
   GestureHandlerRootView,
 } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withDecay,
+  runOnJS,
+} from 'react-native-reanimated';
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps } from '../types';
 import {
@@ -679,67 +685,61 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [placingKind, setPlacingKind] = useState<string | null>(null);
   const placingKindRef = useRef<string | null>(null);
   placingKindRef.current = placingKind;
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const [zoom, setZoom] = useState(1);
+
+  // Canvas pan/zoom on the UI thread via reanimated shared values - no
+  // setState per gesture frame (that was the pinch lag/chop). JS reads the
+  // same values via .value; the zoom% readout syncs cheaply.
+  const offsetX = useSharedValue(0);
+  const offsetY = useSharedValue(0);
+  const zoomSV = useSharedValue(1);
+  const [zoomDisplay, setZoomDisplay] = useState(1);
+
   const zoomRef = useRef(1);
-  zoomRef.current = zoom;
   const pinchStart = useRef(1);
   const graphRef = useRef(graph);
   graphRef.current = graph;
-  const offsetRef = useRef(offset);
-  offsetRef.current = offset;
+
+  // JS-side mirrors so existing logic (hit-testing, clamp, tap coords)
+  // keeps working against shared values.
+  const offsetRef = useRef({ x: 0, y: 0 });
+  const syncZoomDisplay = (z: number) => setZoomDisplay(z);
+  const syncPanRef = () => {
+    offsetRef.current = { x: offsetX.value, y: offsetY.value };
+  };
   const panStart = useRef({ x: 0, y: 0 });
-  const momentum = useRef<number | null>(null);
+  const viewportSize = useRef({ w: 360, h: 600 });
 
-  const clampX = (x: number) => Math.min(400, Math.max(-CANVAS_W, x));
-  const clampY = (y: number) => Math.min(400, Math.max(-CANVAS_H, y));
-
-  const stopMomentum = () => {
-    if (momentum.current != null) {
-      cancelAnimationFrame(momentum.current);
-      momentum.current = null;
-    }
+  // Worklet-friendly clamps (no JS refs inside worklets)
+  const clampXv = (x: number) => {
+    'worklet';
+    return Math.min(400, Math.max(-CANVAS_W, x));
+  };
+  const clampYv = (y: number) => {
+    'worklet';
+    return Math.min(400, Math.max(-CANVAS_H, y));
   };
 
-  const startMomentum = (vx: number, vy: number) => {
-    stopMomentum();
-    // RNGH velocity is px/s; scale to per-frame distance
-    let dx = (vx / 1000) * 16;
-    let dy = (vy / 1000) * 16;
-    const step = () => {
-      if (Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) {
-        momentum.current = null;
-        return;
-      }
-      const cur = offsetRef.current;
-      setOffset({ x: clampX(cur.x + dx), y: clampY(cur.y + dy) });
-      dx *= 0.94;
-      dy *= 0.94;
-      momentum.current = requestAnimationFrame(step);
-    };
-    momentum.current = requestAnimationFrame(step);
-  };
-
-  // Canvas panning lives here instead of ScrollViews so that node drags
-  // (claimed on touch-start by the node header) are never stolen mid-gesture,
-  // and background pans move freely in any direction.
-  // Canvas gestures (react-native-gesture-handler): a pan with flick
-  // momentum and a tap. Node drags block this via blocksExternalGesture.
+  // Canvas pan on the UI thread with flick momentum via withDecay.
   const canvasPanGesture = useRef(
     Gesture.Pan()
-      .runOnJS(true)
       .onStart(() => {
-        stopMomentum();
-        panStart.current = { ...offsetRef.current };
+        panStart.current = { x: offsetX.value, y: offsetY.value };
       })
       .onUpdate(e => {
-        setOffset({
-          x: clampX(panStart.current.x + e.translationX),
-          y: clampY(panStart.current.y + e.translationY),
-        });
+        offsetX.value = clampXv(panStart.current.x + e.translationX);
+        offsetY.value = clampYv(panStart.current.y + e.translationY);
       })
       .onEnd(e => {
-        startMomentum(e.velocityX, e.velocityY);
+        offsetX.value = withDecay({
+          velocity: e.velocityX,
+          clamp: [-CANVAS_W, 400],
+        });
+        offsetY.value = withDecay({
+          velocity: e.velocityY,
+          clamp: [-CANVAS_H, 400],
+        });
+        // Mirror to JS refs for hit-testing once motion settles
+        runOnJS(syncPanRef)();
       })
   ).current;
 
@@ -751,8 +751,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         Keyboard.dismiss();
         const kind = placingKindRef.current;
         if (kind) {
-          // e.x/e.y are viewport coords; convert to canvas coords
-          // (canvas is translated by offset, then scaled about its center)
           const z = zoomRef.current;
           const off = offsetRef.current;
           const canvasX = CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z;
@@ -766,30 +764,23 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom. RN scales views about their CENTER (not top-left), so the
-  // offset correction uses the canvas center (CANVAS_W/2, CANVAS_H/2).
-  // Anchor: the canvas point at the viewport center stays put while scaling.
-  const viewportSize = useRef({ w: 360, h: 600 });
+  // Pinch zoom on the UI thread, anchored to the viewport center.
   const pinchGesture = useRef(
     Gesture.Pinch()
-      .runOnJS(true)
       .onStart(() => {
-        pinchStart.current = zoomRef.current;
+        pinchStart.current = zoomSV.value;
       })
       .onUpdate(e => {
-        const z0 = zoomRef.current;
+        const z0 = zoomSV.value;
         const z1 = Math.min(2, Math.max(0.4, pinchStart.current * e.scale));
         if (z1 !== z0) {
-          const cur = offsetRef.current;
+          const k = 1 - z1 / z0;
           const vx = viewportSize.current.w / 2;
           const vy = viewportSize.current.h / 2;
-          // off1 = off0 + (V - C - off0) * (1 - z1/z0), C = canvas center
-          const k = 1 - z1 / z0;
-          setOffset({
-            x: clampX(cur.x + (vx - CANVAS_W / 2 - cur.x) * k),
-            y: clampY(cur.y + (vy - CANVAS_H / 2 - cur.y) * k),
-          });
-          setZoom(z1);
+          offsetX.value = clampXv(offsetX.value + (vx - CANVAS_W / 2 - offsetX.value) * k);
+          offsetY.value = clampYv(offsetY.value + (vy - CANVAS_H / 2 - offsetY.value) * k);
+          zoomSV.value = z1;
+          runOnJS(syncZoomDisplay)(z1);
         }
       })
   ).current;
@@ -797,6 +788,19 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const canvasGestures = useRef(
     Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
+
+  // Animated transform on the UI thread - reads shared values directly
+  const canvasStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: offsetX.value },
+      { translateY: offsetY.value },
+      { scale: zoomSV.value },
+    ],
+  }));
+
+  // Mirror shared values into JS refs each render for hit-test/tap logic
+  offsetRef.current = { x: offsetX.value, y: offsetY.value };
+  zoomRef.current = zoomSV.value;
 
   // Evaluation doesn't depend on node positions, so key it off a
   // positions-free document digest — drags no longer re-run the evaluator.
@@ -1107,18 +1111,14 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             };
           }}
         >
-          <View
+          <Animated.View
             style={[
               styles.canvas,
               {
                 width: CANVAS_W,
                 height: CANVAS_H,
-                transform: [
-                  { translateX: offset.x },
-                  { translateY: offset.y },
-                  { scale: zoom },
-                ],
               },
+              canvasStyle,
             ]}
           >
           {graph.edges.map(e => (
@@ -1154,16 +1154,23 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onWireDrop={handleWireDrop}
               onRegisterInput={registerInputPort}
               onParamChange={setParam}
-              zoom={zoom}
+              zoom={zoomSV.value}
             />
           ))}
-          </View>
+          </Animated.View>
         </View>
       </GestureDetector>
 
       {/* Zoom indicator (pinch to zoom; tap to reset) */}
-      <TouchableOpacity style={styles.zoomControls} onPress={() => setZoom(1)}>
-        <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
+      <TouchableOpacity
+        style={styles.zoomControls}
+        onPress={() => {
+          zoomSV.value = 1;
+          zoomRef.current = 1;
+          setZoomDisplay(1);
+        }}
+      >
+        <Text style={styles.zoomPct}>{Math.round(zoomDisplay * 100)}%</Text>
       </TouchableOpacity>
 
       {/* Edit chip: selecting a node doesn't open the inspector (screen
