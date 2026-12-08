@@ -253,6 +253,11 @@ const NodeView: React.FC<NodeViewProps> = ({
   // Which output port is currently touched (drives the large aura feedback)
   const [touchingPort, setTouchingPort] = useState<string | null>(null);
 
+  // Port gestures must own their touches completely: otherwise a port tap
+  // also fires the node tap (selecting the node), after which sliding
+  // drags the node and interrupts wiring.
+  const blockNodeGestures = (g: any) => g.blocksExternalGesture(nodePan, tap);
+
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
   const outputsKey = outputs.map(p => p.id).join(',');
@@ -277,7 +282,8 @@ const NodeView: React.FC<NodeViewProps> = ({
   const wireGestures = useMemo(() => {
     const map: Record<string, any> = {};
     nodeOutputPorts(defRef.current).forEach(p => {
-      const wirePan = Gesture.Pan()
+      const wirePan = blockNodeGestures(
+        Gesture.Pan()
         .runOnJS(true)
         .manualActivation(true)
         .blocksExternalGesture(canvasPanGesture)
@@ -313,13 +319,15 @@ const NodeView: React.FC<NodeViewProps> = ({
           setTouchingPort(null);
           wireDropRef.current();
         });
-      const wireTap = Gesture.Tap()
+      const wireTap = blockNodeGestures(
+        Gesture.Tap()
         .runOnJS(true)
         .onBegin(() => setTouchingPort(p.id))
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'out');
         })
-        .onFinalize(() => setTouchingPort(null));
+        .onFinalize(() => setTouchingPort(null))
+      );
       map[p.id] = Gesture.Exclusive(wirePan, wireTap);
     });
     return map;
@@ -329,11 +337,13 @@ const NodeView: React.FC<NodeViewProps> = ({
   const inputTaps = useMemo(() => {
     const map: Record<string, any> = {};
     defRef.current.inputs.forEach(p => {
-      map[p.id] = Gesture.Tap()
+      map[p.id] = blockNodeGestures(
+        Gesture.Tap()
         .runOnJS(true)
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'in');
-        });
+        })
+      );
     });
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
