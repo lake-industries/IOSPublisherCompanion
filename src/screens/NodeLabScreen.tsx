@@ -117,6 +117,7 @@ interface NodeViewProps {
   wireTarget: { nodeId: string; port: string } | null;
   zoom: number;
   canvasPanGesture: any;
+  wireActiveRef: React.MutableRefObject<boolean>;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onSelect: (id: string) => void;
@@ -140,6 +141,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   wireTarget,
   zoom,
   canvasPanGesture,
+  wireActiveRef,
   onMove,
   onMoveEnd,
   onSelect,
@@ -205,6 +207,8 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       })
       .onTouchesMove((e, manager) => {
         touchInfo.current.manager = manager;
+        // Never drag the node while a wire is being drawn/armed
+        if (wireActiveRef.current) return;
         if (selectedRef.current) {
           manager.activate();
           return;
@@ -892,6 +896,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // Drag-to-wire: press an output, drag, release over an input. We track
   // the drop point in canvas coordinates and hit-test input ports on end.
   const wireDrag = useRef<{ nodeId: string; port: string } | null>(null);
+  // True while a wire drag/armed-wiring is in progress; node drags yield to it
+  const wireActiveRef = useRef(false);
   const [wireTarget, setWireTarget] = useState<{ nodeId: string; port: string } | null>(null);
   const wireTargetRef = useRef(wireTarget);
   wireTargetRef.current = wireTarget;
@@ -900,6 +906,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   const handleWireStart = useCallback((nodeId: string, port: string) => {
     wireDrag.current = { nodeId, port };
+    wireActiveRef.current = true;
     setPendingFrom({ nodeId, port });
     setWireTarget(null);
     // Drawing a wire deselects: the selection outline shouldn't flash or
@@ -928,6 +935,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       completeWireRef.current(wireDrag.current, wireTargetRef.current.nodeId, wireTargetRef.current.port);
     }
     wireDrag.current = null;
+    wireActiveRef.current = false;
     setWireTarget(null);
     setPendingFrom(null);
   }, []);
@@ -1081,6 +1089,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               pendingFrom={pendingFrom}
               wireTarget={wireTarget}
               canvasPanGesture={canvasPanGesture}
+              wireActiveRef={wireActiveRef}
               onMove={moveNode}
               onMoveEnd={persistPositions}
               onSelect={handleSelect}
