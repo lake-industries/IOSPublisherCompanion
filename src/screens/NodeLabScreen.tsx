@@ -183,18 +183,10 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
-  // Unified node gesture: one manually-activated pan acts as the state
-  // machine for tap / hold-select / drag / hold-then-drag:
-  //  - quick touch-release: tap to select
-  //  - hold 600ms: selects, then the SAME touch can drag without lifting
-  //  - touch-move while already selected: drags immediately
-  //  - touch-move while unselected: does nothing (canvas pan proceeds)
-  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const touchInfo = useRef<{ downX: number; downY: number; manager: any | null }>({
-    downX: 0,
-    downY: 0,
-    manager: null,
-  });
+  // Node gesture: select on touch-down, drag as soon as the finger moves.
+  // No prior selection or hold needed; the wire pan takes priority via
+  // wireActiveRef and blocksExternalGesture.
+  const touchInfo = useRef<{ downX: number; downY: number }>({ downX: 0, downY: 0 });
 
   const nodePan = useRef(
     Gesture.Pan()
@@ -203,29 +195,18 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       .blocksExternalGesture(canvasPanGesture)
       .onTouchesDown(e => {
         const t = e.allTouches[0];
-        touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0, manager: null };
-        if (holdTimer.current) clearTimeout(holdTimer.current);
-        holdTimer.current = setTimeout(() => {
+        touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0 };
+        // Immediate select on touch (unless a wire is active)
+        if (!wireActiveRef.current) {
           selectRef.current(nodeRef.current.id);
-          // Selected: activate the pan so this same touch becomes a drag
-          touchInfo.current.manager?.activate();
-        }, 600);
+        }
       })
       .onTouchesMove((e, manager) => {
-        touchInfo.current.manager = manager;
         // Never drag the node while a wire is being drawn/armed
         if (wireActiveRef.current) return;
-        if (selectedRef.current) {
-          manager.activate();
-          return;
-        }
         const t = e.allTouches[0];
-        if (t && Math.hypot(t.absoluteX - touchInfo.current.downX, t.absoluteY - touchInfo.current.downY) > 8) {
-          // Moving while unselected: not ours; cancel the hold timer
-          if (holdTimer.current) {
-            clearTimeout(holdTimer.current);
-            holdTimer.current = null;
-          }
+        if (t && Math.hypot(t.absoluteX - touchInfo.current.downX, t.absoluteY - touchInfo.current.downY) > 6) {
+          manager.activate();
         }
       })
       .onStart(() => {
@@ -239,13 +220,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         );
       })
       .onEnd(() => moveEndRef.current())
-      .onFinalize(() => {
-        if (holdTimer.current) {
-          clearTimeout(holdTimer.current);
-          holdTimer.current = null;
-        }
-        moveEndRef.current();
-      })
+      .onFinalize(() => moveEndRef.current())
   ).current;
 
   // Tap-to-select as a gesture that only succeeds on quick, still touches
@@ -793,8 +768,13 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
+  // Pan and pinch run simultaneously (both UI-thread) so you can switch
+  // between them without lifting fingers; tap stays in Race with them.
   const canvasGestures = useRef(
-    Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
+    Gesture.Race(
+      canvasTapGesture,
+      Gesture.Simultaneous(canvasPanGesture, pinchGesture)
+    )
   ).current;
 
   // Animated transform on the UI thread - reads shared values directly
