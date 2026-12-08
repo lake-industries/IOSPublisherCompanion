@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -129,7 +129,9 @@ interface NodeViewProps {
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
-const NodeView: React.FC<NodeViewProps> = ({
+  // Memoized: only re-render when this node's own data/flags change, not
+  // on every canvas render (critical once graphs pass ~15 nodes).
+const NodeView: React.FC<NodeViewProps> = React.memo(({
   node,
   def,
   value,
@@ -271,9 +273,10 @@ const NodeView: React.FC<NodeViewProps> = ({
   const wireTimers = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
   const wireDownPos = useRef<Record<string, { x: number; y: number }>>({});
 
-  // Wire pan per output port, manually activated:
-  //  - slide past 6px: wire starts immediately (confident path)
-  //  - hold 600ms: wire starts, then the same touch slides it
+  // Wire pan per output port, manually activated. beginWire fires on
+  // touch-down (the aura/hint confirm immediately), which removes the
+  // threshold race with the node pan: release over an input wires,
+  // release over nothing stays armed (tap-to-arm).
   const beginWire = (portId: string) => {
     if (wireStartPos.current[portId]) return;
     wireStartPos.current[portId] = portPosition(nodeRef.current, portId, defRef.current, 'out');
@@ -292,23 +295,16 @@ const NodeView: React.FC<NodeViewProps> = ({
         .onTouchesDown(e => {
           const t = e.allTouches[0];
           wireDownPos.current[p.id] = { x: t?.absoluteX ?? 0, y: t?.absoluteY ?? 0 };
-          wireStartPos.current[p.id] = undefined;
-          wireTimers.current[p.id] = setTimeout(() => {
-            beginWire(p.id);
-            wireManagers.current[p.id]?.activate();
-          }, 600);
+          beginWire(p.id);
         })
         .onTouchesMove((e, manager) => {
           wireManagers.current[p.id] = manager;
-          // GestureTouchEvent has no translation (pan hasn't activated
-          // yet); measure from the raw touch coordinates
           const d = wireDownPos.current[p.id];
           const t = e.allTouches[0];
           if (d && t && Math.hypot(t.absoluteX - d.x, t.absoluteY - d.y) > 6) {
             manager.activate();
           }
         })
-        .onStart(() => beginWire(p.id))
         .onUpdate(e => {
           const sp = wireStartPos.current[p.id];
           if (sp) {
@@ -319,11 +315,9 @@ const NodeView: React.FC<NodeViewProps> = ({
           }
         })
         .onEnd(() => {
-          if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           wireDropRef.current();
         })
         .onFinalize(() => {
-          if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           setTouchingPort(null);
           wireDropRef.current();
         })
@@ -504,7 +498,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       </View>
     </GestureDetector>
   );
-};
+});
 
 interface EdgeViewProps {
   edge: GraphEdge;
@@ -544,7 +538,10 @@ function wireStyleFor(
   return { color, dashed: sourceData !== 'number' && !coerced, coerced };
 }
 
-const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, wiringActive, onDelete }) => {
+/** Implicit wire demarcation: signal/data kind -> visual treatment.
+ * Numbers and pulse serials share solid gray (they're both numeric flow);
+ * text is dotted blue, series dotted purple. */
+const EdgeView: React.FC<EdgeViewProps> = React.memo(({ edge, nodes, defOf, wiringActive, onDelete }) => {
   const from = nodes.find(n => n.id === edge.from);
   const to = nodes.find(n => n.id === edge.to);
   if (!from || !to) return null;
@@ -598,7 +595,7 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, wiringActive, o
       {wire.coerced && <View style={styles.edgeCoercedDot} />}
     </Pressable>
   );
-};
+});
 
 interface GraphEditorProps {
   code: string;
@@ -792,6 +789,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     setGraph(next);
     onCommit(json);
   };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
 
   const selectedNode = graph.nodes.find(n => n.id === selectedNodeId) ?? null;
   const selectedDef = selectedNode ? defOf(selectedNode.kind) : null;
@@ -814,33 +813,36 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const addNodeAtRef = useRef(addNodeAt);
   addNodeAtRef.current = addNodeAt;
 
-  const moveNode = (id: string, x: number, y: number) => {
+  const moveNode = useCallback((id: string, x: number, y: number) => {
     setGraph(prev => ({
       ...prev,
       nodes: prev.nodes.map(n => (n.id === id ? { ...n, x, y } : n)),
     }));
-  };
+  }, []);
 
-  const persistPositions = () => {
+  const persistPositions = useCallback(() => {
     const json = JSON.stringify(graphRef.current, null, 2);
     lastCommitted.current = json;
     onCommit(json);
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const deleteNode = (id: string) => {
-    commit({
-      ...graph,
-      nodes: graph.nodes.filter(n => n.id !== id),
-      edges: graph.edges.filter(e => e.from !== id && e.to !== id),
+  const deleteNode = useCallback((id: string) => {
+    setGraph(prev => {
+      const next = {
+        ...prev,
+        nodes: prev.nodes.filter(n => n.id !== id),
+        edges: prev.edges.filter(e => e.from !== id && e.to !== id),
+      };
+      commitRef.current(next);
+      return next;
     });
-  };
+  }, []);
 
-  const handlePortPress = (nodeId: string, port: string, dir: 'in' | 'out') => {
+  const handlePortPress = useCallback((nodeId: string, port: string, dir: 'in' | 'out') => {
     if (dir === 'out') {
-      setPendingFrom(
-        pendingFrom?.nodeId === nodeId && pendingFrom.port === port
-          ? null
-          : { nodeId, port }
+      setPendingFrom(prev =>
+        prev?.nodeId === nodeId && prev.port === port ? null : { nodeId, port }
       );
       return;
     }
@@ -849,8 +851,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       setPendingFrom(null);
       return;
     }
-    completeWire(pendingFrom, nodeId, port);
-  };
+    completeWireRef.current(pendingFrom, nodeId, port);
+  }, [pendingFrom]);
 
   const completeWire = (
     from: { nodeId: string; port: string },
@@ -879,6 +881,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     });
     setPendingFrom(null);
   };
+  const completeWireRef = useRef(completeWire);
+  completeWireRef.current = completeWire;
 
   // Drag-to-wire: press an output, drag, release over an input. We track
   // the drop point in canvas coordinates and hit-test input ports on end.
@@ -887,7 +891,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // Registry of input port positions in canvas coords for hit-testing
   const inputPortPositions = useRef(new Map<string, { x: number; y: number }>());
 
-  const handleWireStart = (nodeId: string, port: string) => {
+  const handleWireStart = useCallback((nodeId: string, port: string) => {
     wireDrag.current = { nodeId, port };
     setPendingFrom({ nodeId, port });
     setWireTarget(null);
@@ -895,9 +899,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     // shift the node mid-gesture
     setSelectedNodeId(null);
     setInspectorOpen(false);
-  };
+  }, []);
 
-  const handleWireMove = (canvasX: number, canvasY: number) => {
+  const handleWireMove = useCallback((canvasX: number, canvasY: number) => {
     if (!wireDrag.current) return;
     let found: { nodeId: string; port: string } | null = null;
     inputPortPositions.current.forEach((pos, key) => {
@@ -907,41 +911,64 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         found = { nodeId, port };
       }
     });
-    setWireTarget(found);
-  };
+    setWireTarget(prev =>
+      prev?.nodeId === found?.nodeId && prev?.port === found?.port ? prev : found
+    );
+  }, []);
 
-  const handleWireDrop = () => {
+  const registerInputPort = useCallback((nodeId: string, port: string, x: number, y: number) => {
+    inputPortPositions.current.set(`${nodeId}:${port}`, { x, y });
+  }, []);
+
+  const handleSelect = useCallback((id: string) => {
+    Keyboard.dismiss();
+    setSelectedNodeId(id);
+  }, []);
+
+  const handleWireDrop = useCallback(() => {
     if (wireDrag.current && wireTarget) {
-      completeWire(wireDrag.current, wireTarget.nodeId, wireTarget.port);
+      completeWireRef.current(wireDrag.current, wireTarget.nodeId, wireTarget.port);
     }
     wireDrag.current = null;
     setWireTarget(null);
     setPendingFrom(null);
-  };
+  }, [wireTarget]);
 
   const registerInputPort = (nodeId: string, port: string, x: number, y: number) => {
     inputPortPositions.current.set(`${nodeId}:${port}`, { x, y });
   };
 
-  const deleteEdge = (id: string) => {
-    commit({ ...graph, edges: graph.edges.filter(e => e.id !== id) });
-  };
-
-  const setParam = (id: string, paramId: string, value: unknown) => {
-    commit({
-      ...graph,
-      nodes: graph.nodes.map(n =>
-        n.id === id ? { ...n, params: { ...n.params, [paramId]: value } } : n
-      ),
+  const deleteEdge = useCallback((id: string) => {
+    setGraph(prev => {
+      const next = { ...prev, edges: prev.edges.filter(e => e.id !== id) };
+      commitRef.current(next);
+      return next;
     });
-  };
+  }, []);
 
-  const setNodeLabel = (id: string, label: string) => {
-    commit({
-      ...graph,
-      nodes: graph.nodes.map(n => (n.id === id ? { ...n, label } : n)),
+  const setParam = useCallback((id: string, paramId: string, value: unknown) => {
+    setGraph(prev => {
+      const next = {
+        ...prev,
+        nodes: prev.nodes.map(n =>
+          n.id === id ? { ...n, params: { ...n.params, [paramId]: value } } : n
+        ),
+      };
+      commitRef.current(next);
+      return next;
     });
-  };
+  }, []);
+
+  const setNodeLabel = useCallback((id: string, label: string) => {
+    setGraph(prev => {
+      const next = {
+        ...prev,
+        nodes: prev.nodes.map(n => (n.id === id ? { ...n, label } : n)),
+      };
+      commitRef.current(next);
+      return next;
+    });
+  }, []);
 
   return (
     <KeyboardAvoidingView
@@ -1053,10 +1080,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               canvasPanGesture={canvasPanGesture}
               onMove={moveNode}
               onMoveEnd={persistPositions}
-              onSelect={id => {
-                Keyboard.dismiss();
-                setSelectedNodeId(id);
-              }}
+              onSelect={handleSelect}
               onDelete={deleteNode}
               onPortPress={handlePortPress}
               onWireStart={handleWireStart}
