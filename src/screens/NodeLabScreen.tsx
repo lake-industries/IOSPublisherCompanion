@@ -695,9 +695,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [zoomDisplay, setZoomDisplay] = useState(1);
 
   const zoomRef = useRef(1);
-  const pinchStart = useRef(1);
-  const graphRef = useRef(graph);
-  graphRef.current = graph;
 
   // JS-side mirrors so existing logic (hit-testing, clamp, tap coords)
   // keeps working against shared values.
@@ -706,8 +703,18 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const syncPanRef = () => {
     offsetRef.current = { x: offsetX.value, y: offsetY.value };
   };
-  const panStart = useRef({ x: 0, y: 0 });
-  const viewportSize = useRef({ w: 360, h: 600 });
+  // Pan/pinch anchors and viewport size as shared values so worklets never
+  // read JS refs cross-thread (that cross-thread read was the pinch lag and
+  // the centering jump).
+  const panStartX = useSharedValue(0);
+  const panStartY = useSharedValue(0);
+  const pinchStartSV = useSharedValue(1);
+  const vpW = useSharedValue(360);
+  const vpH = useSharedValue(600);
+
+  // graph mirror for callbacks that read the latest graph
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
 
   // Worklet-friendly clamps (no JS refs inside worklets)
   const clampXv = (x: number) => {
@@ -723,11 +730,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const canvasPanGesture = useRef(
     Gesture.Pan()
       .onStart(() => {
-        panStart.current = { x: offsetX.value, y: offsetY.value };
+        panStartX.value = offsetX.value;
+        panStartY.value = offsetY.value;
       })
       .onUpdate(e => {
-        offsetX.value = clampXv(panStart.current.x + e.translationX);
-        offsetY.value = clampYv(panStart.current.y + e.translationY);
+        offsetX.value = clampXv(panStartX.value + e.translationX);
+        offsetY.value = clampYv(panStartY.value + e.translationY);
       })
       .onEnd(e => {
         offsetX.value = withDecay({
@@ -768,15 +776,15 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const pinchGesture = useRef(
     Gesture.Pinch()
       .onStart(() => {
-        pinchStart.current = zoomSV.value;
+        pinchStartSV.value = zoomSV.value;
       })
       .onUpdate(e => {
         const z0 = zoomSV.value;
-        const z1 = Math.min(2, Math.max(0.4, pinchStart.current * e.scale));
+        const z1 = Math.min(2, Math.max(0.4, pinchStartSV.value * e.scale));
         if (z1 !== z0) {
           const k = 1 - z1 / z0;
-          const vx = viewportSize.current.w / 2;
-          const vy = viewportSize.current.h / 2;
+          const vx = vpW.value / 2;
+          const vy = vpH.value / 2;
           offsetX.value = clampXv(offsetX.value + (vx - CANVAS_W / 2 - offsetX.value) * k);
           offsetY.value = clampYv(offsetY.value + (vy - CANVAS_H / 2 - offsetY.value) * k);
           zoomSV.value = z1;
@@ -1103,10 +1111,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         <View
           style={styles.canvasViewport}
           onLayout={e => {
-            viewportSize.current = {
-              w: e.nativeEvent.layout.width,
-              h: e.nativeEvent.layout.height,
-            };
+            vpW.value = e.nativeEvent.layout.width;
+            vpH.value = e.nativeEvent.layout.height;
           }}
         >
           <Animated.View
