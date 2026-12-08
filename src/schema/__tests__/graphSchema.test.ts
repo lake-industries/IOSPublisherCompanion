@@ -138,9 +138,17 @@ describe('evaluateGraph', () => {
       nodes: [{ id: 'n1', kind: 'future-osc', x: 0, y: 0 }],
       edges: [],
     };
-    const { values, errors } = evaluateGraph(graph);
+    const { values, errors, issues } = evaluateGraph(graph);
     expect(values.n1).toBe(0);
     expect(errors.join('\n')).toMatch(/Unsupported node kind/);
+    expect(issues[0]).toMatchObject({ nodeId: 'n1', severity: 'error' });
+  });
+
+  it('flags passes over the time budget', () => {
+    const graph = createStarterGraph();
+    const result = evaluateGraph(graph, undefined, 0);
+    expect(result.timing?.passMs).toBeGreaterThanOrEqual(0);
+    expect(result.issues.some(i => i.severity === 'perf')).toBe(true);
   });
 
   it('feeds runtime interaction state into source nodes', () => {

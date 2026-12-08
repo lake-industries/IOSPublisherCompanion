@@ -214,6 +214,10 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
       { id: 'layout', type: 'string', label: 'Layout (stack | canvas)', default: 'stack', section: 'app' },
       { id: 'renderLoop', type: 'boolean', label: 'Render loop', default: false, section: 'execution' },
       { id: 'fps', type: 'number', label: 'FPS', default: 30, section: 'execution' },
+      // Default execution mode for unassigned nodes: "event" (evaluate on
+      // interaction) or a named rate profile once the scheduler lands.
+      // Per-node override: set params.profile on any node (scheduler reads it).
+      { id: 'defaultMode', type: 'string', label: 'Default mode', default: 'event', section: 'execution' },
       // Reserved sections for later:
       //   execution: defaultMode + named rate profiles (fast/slow/background)
       //   ui: theme colors, typography scale, spacing, dark mode defaults
@@ -477,10 +481,21 @@ export function parseGraphSchema(code: string): GraphParseResult {
   };
 }
 
+export interface GraphIssue {
+  nodeId?: string;
+  severity: 'error' | 'perf';
+  message: string;
+}
+
 export interface GraphEvalResult {
   /** value at each node's output port, keyed "nodeId:port" (+ "nodeId" alias) */
   values: Record<string, number>;
+  /** error-severity messages (kept for existing UI/tests) */
   errors: string[];
+  /** structured findings: evaluation errors and performance flags */
+  issues: GraphIssue[];
+  /** wall-clock time of this evaluation pass */
+  timing?: { passMs: number };
   /**
    * State-family nodes' next latched state, computed purely from the
    * runtime's previous `held` plus current inputs. The runtime applies
@@ -572,11 +587,24 @@ export function evalExpression(expr: string, scope: Record<string, number>): num
  * Time-varying sources (osc/timer) are not ticked here; they require the
  * optional renderLoop feature and will plug into this same function.
  */
-export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): GraphEvalResult {
+export function evaluateGraph(
+  graph: GraphSchema,
+  runtime?: GraphRuntimeState,
+  budgetMs = 16
+): GraphEvalResult {
   const values: Record<string, number> = {};
   const errors: string[] = [];
+  const issues: GraphIssue[] = [];
   const nextHeld: Record<string, HeldState> = {};
   const byId = new Map(graph.nodes.map(n => [n.id, n]));
+  const passStart = Date.now();
+
+  const pushError = (nodeId: string | undefined, msg: string) => {
+    if (!errors.includes(msg)) {
+      errors.push(msg);
+      issues.push({ nodeId, severity: 'error', message: msg });
+    }
+  };
 
   const inputOf = (nodeId: string, port: string, visiting: Set<string>): number => {
     const edge = graph.edges.find(e => e.to === nodeId && e.toPort === port);
@@ -591,7 +619,7 @@ export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): 
     if (!node) return 0;
     if (visiting.has(cacheKey)) {
       const msg = `Cycle detected at node "${node.label ?? node.id}"`;
-      if (!errors.includes(msg)) errors.push(msg);
+      pushError(nodeId, msg);
       return 0;
     }
     visiting.add(cacheKey);
@@ -685,12 +713,10 @@ export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): 
           try {
             result = evalExpression(def.expression, scope);
           } catch (e) {
-            const msg = `"${node.label ?? node.id}" (${def.title}): ${e instanceof Error ? e.message : String(e)}`;
-            if (!errors.includes(msg)) errors.push(msg);
+            pushError(nodeId, `"${node.label ?? node.id}" (${def.title}): ${e instanceof Error ? e.message : String(e)}`);
           }
         } else {
-          const msg = `Unsupported node kind "${node.kind}" (treated as 0)`;
-          if (!errors.includes(msg)) errors.push(msg);
+          pushError(nodeId, `Unsupported node kind "${node.kind}" (treated as 0)`);
         }
         break;
       }
@@ -704,16 +730,34 @@ export function evaluateGraph(graph: GraphSchema, runtime?: GraphRuntimeState): 
   graph.nodes.forEach(n => {
     const def = defForGraph(graph, n.kind);
     const outs = def ? nodeOutputPorts(def) : [{ id: 'out' }];
+    const nodeStart = Date.now();
     if (outs.length === 0) {
       // Sinks: evaluate their display value (e.g. output node's input)
       evalNode(n.id, 'out', new Set());
     } else {
       outs.forEach(p => evalNode(n.id, p.id, new Set()));
     }
+    const nodeMs = Date.now() - nodeStart;
+    if (nodeMs >= 4) {
+      issues.push({
+        nodeId: n.id,
+        severity: 'perf',
+        message: `Slow node "${n.label ?? n.id}" (${nodeMs}ms)`,
+      });
+    }
   });
+  const passMs = Date.now() - passStart;
+  if (passMs > budgetMs) {
+    issues.push({
+      severity: 'perf',
+      message: `Graph pass took ${passMs}ms (budget ${budgetMs}ms)`,
+    });
+  }
   return {
     values,
     errors,
+    issues,
+    timing: { passMs },
     ...(Object.keys(nextHeld).length > 0 ? { held: nextHeld } : {}),
   };
 }

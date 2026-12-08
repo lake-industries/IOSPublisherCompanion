@@ -35,7 +35,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     () => ({ pulses, taps, texts, held }),
     [pulses, taps, texts, held]
   );
-  const { values, errors, held: nextHeld } = useMemo(
+  const { values, held: nextHeld, issues, timing } = useMemo(
     () => evaluateGraph(schema, runtimeState),
     [schema, runtimeState]
   );
@@ -146,12 +146,18 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
         </ScrollView>
       )}
       <View style={styles.statusBar}>
-        {errors.map((err, i) => (
-          <Text key={i} style={styles.errorText}>{err}</Text>
+        {(issues ?? []).map((issue, i) => (
+          <Text
+            key={i}
+            style={issue.severity === 'error' ? styles.errorText : styles.perfText}
+          >
+            {issue.message}
+          </Text>
         ))}
         <Text style={styles.hint}>
           {layout} layout{renderLoopOn ? ' · render loop on' : ''} · {schema.nodes.length} nodes ·{' '}
           {schema.edges.length} wires
+          {timing ? ` · ${timing.passMs}ms` : ''}
         </Text>
       </View>
     </View>
@@ -270,6 +276,11 @@ const styles = StyleSheet.create({
   errorText: {
     fontSize: 12,
     color: '#FF3B30',
+    marginTop: 4,
+  },
+  perfText: {
+    fontSize: 12,
+    color: '#FF9500',
     marginTop: 4,
   },
   hint: {

@@ -110,6 +110,8 @@ interface NodeViewProps {
   def: NodeKindDef;
   value: number | undefined;
   selected: boolean;
+  hasError: boolean;
+  isSlow: boolean;
   pendingFrom: { nodeId: string; port: string } | null;
   wireTarget: { nodeId: string; port: string } | null;
   zoom: number;
@@ -131,6 +133,8 @@ const NodeView: React.FC<NodeViewProps> = ({
   def,
   value,
   selected,
+  hasError,
+  isSlow,
   pendingFrom,
   wireTarget,
   zoom,
@@ -243,6 +247,13 @@ const NodeView: React.FC<NodeViewProps> = ({
         <Text style={styles.nodeTitle} numberOfLines={1}>
           {node.label ?? def.title}
         </Text>
+        {hasError && <View style={styles.badgeError} />}
+        {!hasError && isSlow && <View style={styles.badgePerf} />}
+        {typeof node.params?.profile === 'string' && node.params.profile !== '' && (
+          <View style={styles.badgeProfile}>
+            <Text style={styles.badgeProfileText}>{String(node.params.profile)}</Text>
+          </View>
+        )}
         <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={8}>
           <Text style={styles.nodeDelete}>✕</Text>
         </TouchableOpacity>
@@ -529,6 +540,21 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
 
+  const nodeIssues = useMemo(() => {
+    const map = new Map<string, { error: boolean; perf: boolean }>();
+    (evalResult.issues ?? []).forEach(issue => {
+      if (!issue.nodeId) return;
+      const cur = map.get(issue.nodeId) ?? { error: false, perf: false };
+      if (issue.severity === 'error') cur.error = true;
+      if (issue.severity === 'perf') cur.perf = true;
+      map.set(issue.nodeId, cur);
+    });
+    return map;
+  }, [evalResult]);
+
+  const errorCount = (evalResult.issues ?? []).filter(i => i.severity === 'error').length;
+  const perfCount = (evalResult.issues ?? []).filter(i => i.severity === 'perf').length;
+
   const defOf = (kind: string): NodeKindDef =>
     defForGraph(graph, kind) ?? FALLBACK_DEF(kind);
   const allTypeDefs: NodeKindDef[] = [
@@ -724,8 +750,18 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               : 'Drag canvas to pan · tap a node to select it · pick a type above, then tap the canvas to place it'}
       </Text>
 
-      {evalResult.errors.length > 0 && (
-        <Text style={styles.cycleWarning}>{evalResult.errors.join(' · ')}</Text>
+      {(errorCount > 0 || perfCount > 0) && (
+        <Text style={styles.cycleWarning}>
+          {errorCount > 0 && (
+            <Text style={styles.issueError}>{errorCount} error{errorCount > 1 ? 's' : ''}</Text>
+          )}
+          {errorCount > 0 && perfCount > 0 && ' · '}
+          {perfCount > 0 && (
+            <Text style={styles.issuePerf}>{perfCount} slow</Text>
+          )}
+          {evalResult.errors.length > 0 ? ` — ${evalResult.errors.join(' · ')}` : ''}
+          {evalResult.timing ? ` (${evalResult.timing.passMs}ms)` : ''}
+        </Text>
       )}
 
       <GestureDetector gesture={canvasGestures}>
@@ -762,6 +798,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               def={defOf(n.kind)}
               value={evalResult.values[n.id]}
               selected={selectedNodeId === n.id}
+              hasError={nodeIssues.get(n.id)?.error ?? false}
+              isSlow={nodeIssues.get(n.id)?.perf ?? false}
               pendingFrom={pendingFrom}
               wireTarget={wireTarget}
               canvasPanGesture={canvasPanGesture}
@@ -1105,10 +1143,44 @@ const styles = StyleSheet.create({
   },
   cycleWarning: {
     fontSize: 11,
-    color: '#FF3B30',
+    color: '#666',
     paddingHorizontal: 12,
     paddingVertical: 4,
-    backgroundColor: '#FFF0F0',
+    backgroundColor: '#FFF8F0',
+  },
+  issueError: {
+    color: '#FF3B30',
+    fontWeight: '700',
+  },
+  issuePerf: {
+    color: '#FF9500',
+    fontWeight: '700',
+  },
+  badgeError: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#FF3B30',
+    marginLeft: 6,
+  },
+  badgePerf: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#FF9500',
+    marginLeft: 6,
+  },
+  badgeProfile: {
+    backgroundColor: '#eef2f7',
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    marginLeft: 6,
+  },
+  badgeProfileText: {
+    fontSize: 8,
+    fontWeight: '700',
+    color: '#666',
   },
   canvasViewport: {
     flex: 1,
