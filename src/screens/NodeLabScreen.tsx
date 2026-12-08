@@ -268,6 +268,7 @@ const NodeView: React.FC<NodeViewProps> = ({
   const wireStartPos = useRef<Record<string, { x: number; y: number } | undefined>>({});
   const wireManagers = useRef<Record<string, any>>({});
   const wireTimers = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
+  const wireDownPos = useRef<Record<string, { x: number; y: number }>>({});
 
   // Wire pan per output port, manually activated:
   //  - slide past 6px: wire starts immediately (confident path)
@@ -287,7 +288,9 @@ const NodeView: React.FC<NodeViewProps> = ({
         .runOnJS(true)
         .manualActivation(true)
         .blocksExternalGesture(canvasPanGesture)
-        .onTouchesDown(() => {
+        .onTouchesDown(e => {
+          const t = e.allTouches[0];
+          wireDownPos.current[p.id] = { x: t?.absoluteX ?? 0, y: t?.absoluteY ?? 0 };
           wireStartPos.current[p.id] = undefined;
           wireTimers.current[p.id] = setTimeout(() => {
             beginWire(p.id);
@@ -296,7 +299,11 @@ const NodeView: React.FC<NodeViewProps> = ({
         })
         .onTouchesMove((e, manager) => {
           wireManagers.current[p.id] = manager;
-          if (Math.abs(e.translationX) > 6 || Math.abs(e.translationY) > 6) {
+          // GestureTouchEvent has no translation (pan hasn't activated
+          // yet); measure from the raw touch coordinates
+          const d = wireDownPos.current[p.id];
+          const t = e.allTouches[0];
+          if (d && t && Math.hypot(t.absoluteX - d.x, t.absoluteY - d.y) > 6) {
             manager.activate();
           }
         })
