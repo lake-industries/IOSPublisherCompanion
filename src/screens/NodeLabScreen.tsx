@@ -789,7 +789,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     const json = JSON.stringify(next, null, 2);
     lastCommitted.current = json;
     setGraph(next);
-    onCommit(json);
+    // Defer persistence so we never setState on ProjectProvider while
+    // GraphEditor (or a memoized child) is mid-render
+    queueMicrotask(() => onCommit(json));
   };
   const commitRef = useRef(commit);
   commitRef.current = commit;
@@ -825,7 +827,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const persistPositions = useCallback(() => {
     const json = JSON.stringify(graphRef.current, null, 2);
     lastCommitted.current = json;
-    onCommit(json);
+    queueMicrotask(() => onCommit(json));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
