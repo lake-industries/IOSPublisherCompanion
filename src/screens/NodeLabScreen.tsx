@@ -1022,11 +1022,14 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               : graph.nodes.length === 0
                 ? 'Pick a type above, then tap the canvas to place it'
                 : '';
-        return hintText ? (
+        // TEMP diagnostics: show wiring state to trace the works-once bug
+        const dbg = `pendingFrom=${pendingFrom ? pendingFrom.nodeId + '.' + pendingFrom.port : 'null'} wireDrag=${wireDrag.current ? wireDrag.current.nodeId : 'null'} active=${wireActiveRef.current} edges=${graph.edges.length}`;
+        return (
           <View pointerEvents="none" style={styles.hintOverlay}>
-            <Text style={styles.hint} numberOfLines={2}>{hintText}</Text>
+            {hintText ? <Text style={styles.hint} numberOfLines={2}>{hintText}</Text> : null}
+            <Text style={styles.debugLine}>{dbg}</Text>
           </View>
-        ) : null;
+        );
       })()}
 
       {(errorCount > 0 || perfCount > 0) && (
@@ -1432,6 +1435,12 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 10,
+  },
+  debugLine: {
+    fontSize: 9,
+    color: '#bbb',
+    textAlign: 'center',
+    fontFamily: 'Courier New',
   },
   cycleWarning: {
     fontSize: 11,
