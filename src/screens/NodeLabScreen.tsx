@@ -174,12 +174,49 @@ const NodeView: React.FC<NodeViewProps> = ({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
-  // A selected node drags from anywhere on its body; taps pass through to
-  // ports/params. Child pressables win because they're hit-tested first.
-  const drag = useRef(
+  // Unified node gesture: one manually-activated pan acts as the state
+  // machine for tap / hold-select / drag / hold-then-drag:
+  //  - quick touch-release: tap to select
+  //  - hold 600ms: selects, then the SAME touch can drag without lifting
+  //  - touch-move while already selected: drags immediately
+  //  - touch-move while unselected: does nothing (canvas pan proceeds)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchInfo = useRef<{ downX: number; downY: number; manager: any | null }>({
+    downX: 0,
+    downY: 0,
+    manager: null,
+  });
+
+  const nodePan = useRef(
     Gesture.Pan()
-      .enabled(selectedRef.current)
       .runOnJS(true)
+      .manualActivation(true)
+      .blocksExternalGesture(canvasPanGesture)
+      .onTouchesDown(e => {
+        const t = e.allTouches[0];
+        touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0, manager: null };
+        if (holdTimer.current) clearTimeout(holdTimer.current);
+        holdTimer.current = setTimeout(() => {
+          selectRef.current(nodeRef.current.id);
+          // Selected: activate the pan so this same touch becomes a drag
+          touchInfo.current.manager?.activate();
+        }, 600);
+      })
+      .onTouchesMove((e, manager) => {
+        touchInfo.current.manager = manager;
+        if (selectedRef.current) {
+          manager.activate();
+          return;
+        }
+        const t = e.allTouches[0];
+        if (t && Math.hypot(t.absoluteX - touchInfo.current.downX, t.absoluteY - touchInfo.current.downY) > 8) {
+          // Moving while unselected: not ours; cancel the hold timer
+          if (holdTimer.current) {
+            clearTimeout(holdTimer.current);
+            holdTimer.current = null;
+          }
+        }
+      })
       .onStart(() => {
         start.current = { ...pos.current };
       })
@@ -191,29 +228,27 @@ const NodeView: React.FC<NodeViewProps> = ({
         );
       })
       .onEnd(() => moveEndRef.current())
-      .onFinalize(() => moveEndRef.current())
-      .blocksExternalGesture(canvasPanGesture)
+      .onFinalize(() => {
+        if (holdTimer.current) {
+          clearTimeout(holdTimer.current);
+          holdTimer.current = null;
+        }
+        moveEndRef.current();
+      })
   ).current;
-  drag.enabled(selected);
 
+  // Tap-to-select as a gesture that only succeeds on quick, still touches
   const tap = useRef(
     Gesture.Tap()
       .runOnJS(true)
+      .maxDuration(500)
       .onEnd((_e, success) => {
         if (success) selectRef.current(nodeRef.current.id);
       })
   ).current;
 
-  // Tap-and-hold (600ms) also selects — useful when taps feel fiddly.
-  // onStart fires at activation; onEnd only on release.
-  const longPress = useRef(
-    Gesture.LongPress()
-      .runOnJS(true)
-      .minDuration(600)
-      .onStart(() => selectRef.current(nodeRef.current.id))
-  ).current;
-
-  const composed = useRef(Gesture.Exclusive(drag, longPress, tap)).current;
+  // Pan wins once activated (drag or hold-drag); tap handles quick touches
+  const composed = useRef(Gesture.Exclusive(nodePan, tap)).current;
 
   // Which output port is currently touched (drives the large aura feedback)
   const [touchingPort, setTouchingPort] = useState<string | null>(null);
@@ -225,19 +260,41 @@ const NodeView: React.FC<NodeViewProps> = ({
   // Wire gestures memoized per output port (creating gesture objects every
   // render forced GestureDetector to re-prepare constantly — the slowdown).
   // Callbacks read refs so positions stay current as the node moves.
-  const wireStartPos = useRef<Record<string, { x: number; y: number }>>({});
+  const wireStartPos = useRef<Record<string, { x: number; y: number } | undefined>>({});
+  const wireManagers = useRef<Record<string, any>>({});
+  const wireTimers = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
+
+  // Wire pan per output port, manually activated:
+  //  - slide past 6px: wire starts immediately (confident path)
+  //  - hold 600ms: wire starts, then the same touch slides it
+  const beginWire = (portId: string) => {
+    if (wireStartPos.current[portId]) return;
+    wireStartPos.current[portId] = portPosition(nodeRef.current, portId, defRef.current, 'out');
+    setTouchingPort(portId);
+    wireStartRef.current(nodeRef.current.id, portId);
+  };
+
   const wireGestures = useMemo(() => {
     const map: Record<string, any> = {};
     nodeOutputPorts(defRef.current).forEach(p => {
       const wirePan = Gesture.Pan()
         .runOnJS(true)
-        .minDistance(6)
+        .manualActivation(true)
         .blocksExternalGesture(canvasPanGesture)
-        .onStart(() => {
-          wireStartPos.current[p.id] = portPosition(nodeRef.current, p.id, defRef.current, 'out');
-          setTouchingPort(p.id);
-          wireStartRef.current(nodeRef.current.id, p.id);
+        .onTouchesDown(() => {
+          wireStartPos.current[p.id] = undefined;
+          wireTimers.current[p.id] = setTimeout(() => {
+            beginWire(p.id);
+            wireManagers.current[p.id]?.activate();
+          }, 600);
         })
+        .onTouchesMove((e, manager) => {
+          wireManagers.current[p.id] = manager;
+          if (Math.abs(e.translationX) > 6 || Math.abs(e.translationY) > 6) {
+            manager.activate();
+          }
+        })
+        .onStart(() => beginWire(p.id))
         .onUpdate(e => {
           const sp = wireStartPos.current[p.id];
           if (sp) {
@@ -248,10 +305,11 @@ const NodeView: React.FC<NodeViewProps> = ({
           }
         })
         .onEnd(() => {
-          setTouchingPort(null);
+          if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           wireDropRef.current();
         })
         .onFinalize(() => {
+          if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           setTouchingPort(null);
           wireDropRef.current();
         });
