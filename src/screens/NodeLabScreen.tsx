@@ -295,13 +295,22 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   };
 
   const wireGestures = useMemo(() => {
+    // Keep hit zones a constant ON-SCREEN size regardless of zoom by
+    // scaling hitSlop inversely. Below ~50% zoom the default slop is too
+    // small to wire reliably; this keeps touch targets stable.
+    const inv = 1 / zoomRef.current;
     const map: Record<string, any> = {};
     nodeOutputPorts(defRef.current).forEach(p => {
       const wirePan = blockNodeGestures(
         Gesture.Pan()
         .runOnJS(true)
         .manualActivation(true)
-        .hitSlop({ top: 30, bottom: 30, left: 20, right: 110 })
+        .hitSlop({
+          top: 30 * inv,
+          bottom: 30 * inv,
+          left: 20 * inv,
+          right: 110 * inv,
+        })
         .blocksExternalGesture(canvasPanGesture)
         .onTouchesDown(e => {
           const t = e.allTouches[0];
@@ -345,7 +354,12 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       const wireTap = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
-        .hitSlop({ top: 30, bottom: 30, left: 20, right: 110 })
+        .hitSlop({
+          top: 30 * inv,
+          bottom: 30 * inv,
+          left: 20 * inv,
+          right: 110 * inv,
+        })
         .onBegin(() => setTouchingPort(p.id))
         .onEnd((_e, success) => {
           // Tap release on an output: the pan armed the wire at touch-down;
@@ -366,15 +380,21 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
     });
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outputsKey]);
+  }, [outputsKey, zoom]);
 
   const inputTaps = useMemo(() => {
+    const inv = 1 / zoomRef.current;
     const map: Record<string, any> = {};
     defRef.current.inputs.forEach(p => {
       map[p.id] = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
-        .hitSlop({ top: 22, bottom: 22, left: 80, right: 60 })
+        .hitSlop({
+          top: 22 * inv,
+          bottom: 22 * inv,
+          left: 80 * inv,
+          right: 60 * inv,
+        })
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'in');
         })
@@ -382,7 +402,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
     });
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inputs.map(p => p.id).join(',')]);
+  }, [inputs.map(p => p.id).join(','), zoom]);
 
   const params = def.params ?? [];
   const h = nodeHeight(node, def);
@@ -976,6 +996,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   }, []);
 
   const handleSelect = useCallback((id: string) => {
+    // Never (de)select mid-wire: a selection change resizes/shifts the node
+    // and yanks the wire's anchor
+    if (wireActiveRef.current) return;
     Keyboard.dismiss();
     setSelectedNodeId(id);
   }, []);
