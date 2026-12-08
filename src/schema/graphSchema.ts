@@ -192,6 +192,73 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// Text showing the wired value',
   },
+  compare: {
+    kind: 'compare',
+    title: 'Compare',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    outputs: [{ id: 'result', label: 'Result' }],
+    // Booleans flow as 1/0 (C-style), keeping wires numeric and Swift export trivial.
+    params: [{ id: 'op', type: 'string', label: 'Op (==, !=, >, <, >=, <=)', default: '>' }],
+    swift: 'a > b ? 1 : 0',
+  },
+  gate: {
+    kind: 'gate',
+    title: 'Gate',
+    family: 'transform',
+    inputs: [{ id: 'in', label: 'In' }, { id: 'open', label: 'Open' }],
+    outputs: [{ id: 'out', label: 'Out' }],
+    swift: 'open != 0 ? in : 0',
+  },
+  and: {
+    kind: 'and',
+    title: 'And',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    outputs: [{ id: 'out', label: 'Out' }],
+    swift: '(a != 0 && b != 0) ? 1 : 0',
+  },
+  or: {
+    kind: 'or',
+    title: 'Or',
+    family: 'transform',
+    inputs: [{ id: 'a' }, { id: 'b' }],
+    outputs: [{ id: 'out', label: 'Out' }],
+    swift: '(a != 0 || b != 0) ? 1 : 0',
+  },
+  not: {
+    kind: 'not',
+    title: 'Not',
+    family: 'transform',
+    inputs: [{ id: 'a' }],
+    outputs: [{ id: 'out', label: 'Out' }],
+    swift: 'a == 0 ? 1 : 0',
+  },
+  select: {
+    kind: 'select',
+    title: 'Select',
+    family: 'transform',
+    inputs: [
+      { id: 'cond', label: 'If' },
+      { id: 'a', label: 'Then' },
+      { id: 'b', label: 'Else' },
+    ],
+    outputs: [{ id: 'out', label: 'Out' }],
+    swift: 'cond != 0 ? a : b',
+  },
+  log: {
+    kind: 'log',
+    title: 'Log',
+    family: 'sink',
+    inputs: [{ id: 'v', label: 'Value' }],
+    outputs: [],
+    params: [
+      { id: 'title', type: 'string', label: 'Title', default: 'Log' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// appends value changes to a debug trace',
+  },
   output: {
     kind: 'output',
     title: 'Output',
@@ -694,6 +761,41 @@ export function evaluateGraph(
         result = (runtime?.texts?.[nodeId] ?? '').length;
         break;
       case 'label':
+        result = inputOf(nodeId, 'v', visiting);
+        break;
+      case 'compare': {
+        const a = inputOf(nodeId, 'a', visiting);
+        const b = inputOf(nodeId, 'b', visiting);
+        const op = String(node.params?.op ?? '>').trim();
+        switch (op) {
+          case '==': result = a === b ? 1 : 0; break;
+          case '!=': result = a !== b ? 1 : 0; break;
+          case '<': result = a < b ? 1 : 0; break;
+          case '<=': result = a <= b ? 1 : 0; break;
+          case '>=': result = a >= b ? 1 : 0; break;
+          case '>':
+          default: result = a > b ? 1 : 0; break;
+        }
+        break;
+      }
+      case 'gate':
+        result = inputOf(nodeId, 'open', visiting) !== 0 ? inputOf(nodeId, 'in', visiting) : 0;
+        break;
+      case 'and':
+        result = inputOf(nodeId, 'a', visiting) !== 0 && inputOf(nodeId, 'b', visiting) !== 0 ? 1 : 0;
+        break;
+      case 'or':
+        result = inputOf(nodeId, 'a', visiting) !== 0 || inputOf(nodeId, 'b', visiting) !== 0 ? 1 : 0;
+        break;
+      case 'not':
+        result = inputOf(nodeId, 'a', visiting) === 0 ? 1 : 0;
+        break;
+      case 'select':
+        result = inputOf(nodeId, 'cond', visiting) !== 0
+          ? inputOf(nodeId, 'a', visiting)
+          : inputOf(nodeId, 'b', visiting);
+        break;
+      case 'log':
         result = inputOf(nodeId, 'v', visiting);
         break;
       case 'config':

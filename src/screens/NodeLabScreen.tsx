@@ -298,6 +298,14 @@ const NodeView: React.FC<NodeViewProps> = ({
               : 'a ÷ b'}
           </Text>
         )}
+        {node.kind === 'compare' && (
+          <Text style={styles.opSymbol}>a {String(node.params?.op ?? '>')} b ? 1 : 0</Text>
+        )}
+        {node.kind === 'gate' && <Text style={styles.opSymbol}>in when open ≠ 0</Text>}
+        {node.kind === 'and' && <Text style={styles.opSymbol}>a AND b</Text>}
+        {node.kind === 'or' && <Text style={styles.opSymbol}>a OR b</Text>}
+        {node.kind === 'not' && <Text style={styles.opSymbol}>NOT a</Text>}
+        {node.kind === 'select' && <Text style={styles.opSymbol}>if cond: a, else: b</Text>}
       </View>
 
       {inputs.map(port => {

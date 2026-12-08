@@ -30,6 +30,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
   const [taps, setTaps] = useState<Record<string, number>>({});
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [held, setHeld] = useState<Record<string, HeldState>>({});
+  // Log sink traces: nodeId -> recent entries (capped)
+  const [logs, setLogs] = useState<Record<string, { value: number; at: number }[]>>({});
 
   const runtimeState: GraphRuntimeState = useMemo(
     () => ({ pulses, taps, texts, held }),
@@ -48,6 +50,25 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     }
   }, [nextHeld, held]);
 
+  // Log sinks: append an entry whenever a log node's value changes.
+  useEffect(() => {
+    const logNodes = schema.nodes.filter(n => n.kind === 'log');
+    if (logNodes.length === 0) return;
+    setLogs(prev => {
+      let changed = false;
+      const next = { ...prev };
+      logNodes.forEach(n => {
+        const v = values[n.id] ?? 0;
+        const list = next[n.id] ?? [];
+        if (list.length === 0 || list[list.length - 1].value !== v) {
+          next[n.id] = [...list, { value: v, at: Date.now() }].slice(-50);
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [values, schema]);
+
   const configNode = schema.nodes.find(n => n.kind === 'config');
   const layout = String(configNode?.params?.layout ?? 'stack');
   const appType = String(configNode?.params?.appType ?? 'app');
@@ -57,6 +78,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     n.kind === 'tap' || n.kind === 'button' || n.kind === 'textinput';
   const controls = schema.nodes.filter(isControl);
   const labels = schema.nodes.filter(n => n.kind === 'label');
+  const logNodes = schema.nodes.filter(n => n.kind === 'log');
   const outputs = schema.nodes.filter(n => n.kind === 'output');
 
   const positioned = (n: GraphNode) =>
@@ -111,6 +133,26 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     </View>
   );
 
+  const renderLog = (n: GraphNode) => {
+    const entries = logs[n.id] ?? [];
+    return (
+      <View key={n.id} style={[styles.logCard, positioned(n)]}>
+        <Text style={styles.logTitle}>{String(n.params?.title ?? 'Log')}</Text>
+        <ScrollView style={styles.logScroll} nestedScrollEnabled>
+          {entries.length === 0 ? (
+            <Text style={styles.logEmpty}>(no entries yet)</Text>
+          ) : (
+            [...entries].reverse().map((e, i) => (
+              <Text key={i} style={styles.logEntry}>
+                {new Date(e.at).toLocaleTimeString()} · {String(e.value)}
+              </Text>
+            ))
+          )}
+        </ScrollView>
+      </View>
+    );
+  };
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -118,7 +160,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
     </View>
   );
 
-  const isEmpty = controls.length === 0 && labels.length === 0 && outputs.length === 0;
+  const isEmpty =
+    controls.length === 0 && labels.length === 0 && logNodes.length === 0 && outputs.length === 0;
 
   return (
     <View style={styles.container}>
@@ -136,12 +179,14 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
         <View style={styles.canvasArea}>
           {controls.map(renderControl)}
           {labels.map(renderLabel)}
+          {logNodes.map(renderLog)}
           {outputs.map(renderOutputCard)}
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
           {controls.map(renderControl)}
           {labels.map(renderLabel)}
+          {logNodes.map(renderLog)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
       )}
@@ -243,6 +288,34 @@ const styles = StyleSheet.create({
     fontSize: 18,
     color: '#000',
     fontWeight: '500',
+  },
+  logCard: {
+    backgroundColor: '#1e1e1e',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 10,
+    minWidth: 160,
+  },
+  logTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#8E8E93',
+    marginBottom: 4,
+    textTransform: 'uppercase',
+  },
+  logScroll: {
+    maxHeight: 120,
+  },
+  logEmpty: {
+    fontSize: 11,
+    color: '#555',
+    fontStyle: 'italic',
+  },
+  logEntry: {
+    fontSize: 11,
+    color: '#d4d4d4',
+    fontFamily: 'Courier New',
+    lineHeight: 16,
   },
   outputCard: {
     backgroundColor: '#f5f9ff',

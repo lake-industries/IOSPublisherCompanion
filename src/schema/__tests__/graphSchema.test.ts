@@ -220,6 +220,56 @@ describe('evaluateGraph', () => {
     expect(reset.values.c).toBe(0);
   });
 
+  it('evaluates the logic pack', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 5 } },
+        { id: 'b', kind: 'const', x: 0, y: 0, params: { value: 3 } },
+        { id: 'cmp', kind: 'compare', x: 0, y: 0, params: { op: '>' } },
+        { id: 'cmpEq', kind: 'compare', x: 0, y: 0, params: { op: '==' } },
+        { id: 'g', kind: 'gate', x: 0, y: 0 },
+        { id: 'sel', kind: 'select', x: 0, y: 0 },
+        { id: 'andN', kind: 'and', x: 0, y: 0 },
+        { id: 'notN', kind: 'not', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 'a', to: 'cmp', toPort: 'a' },
+        { id: 'e2', from: 'b', to: 'cmp', toPort: 'b' },
+        { id: 'e3', from: 'a', to: 'cmpEq', toPort: 'a' },
+        { id: 'e4', from: 'b', to: 'cmpEq', toPort: 'b' },
+        { id: 'e5', from: 'a', to: 'g', toPort: 'in' },
+        { id: 'e6', from: 'cmp', fromPort: 'result', to: 'g', toPort: 'open' },
+        { id: 'e7', from: 'cmp', fromPort: 'result', to: 'sel', toPort: 'cond' },
+        { id: 'e8', from: 'a', to: 'sel', toPort: 'a' },
+        { id: 'e9', from: 'b', to: 'sel', toPort: 'b' },
+        { id: 'e10', from: 'cmp', fromPort: 'result', to: 'andN', toPort: 'a' },
+        { id: 'e11', from: 'cmpEq', fromPort: 'result', to: 'andN', toPort: 'b' },
+        { id: 'e12', from: 'cmpEq', fromPort: 'result', to: 'notN', toPort: 'a' },
+      ],
+    };
+    const { values, errors } = evaluateGraph(graph);
+    expect(errors).toEqual([]);
+    expect(values.cmp).toBe(1);    // 5 > 3
+    expect(values.cmpEq).toBe(0);  // 5 != 3
+    expect(values.g).toBe(5);      // gate open, passes 5
+    expect(values.sel).toBe(5);    // cond true → then-branch
+    expect(values.andN).toBe(0);   // 1 AND 0
+    expect(values.notN).toBe(1);   // NOT 0
+  });
+
+  it('gate blocks when closed', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'a', kind: 'const', x: 0, y: 0, params: { value: 9 } },
+        { id: 'g', kind: 'gate', x: 0, y: 0 },
+      ],
+      edges: [{ id: 'e1', from: 'a', to: 'g', toPort: 'in' }],
+    };
+    expect(evaluateGraph(graph).values.g).toBe(0);
+  });
+
   it('store latches the input on trigger and holds it after', () => {
     const graph: GraphSchema = {
       format: 'ipc-graph@2',
