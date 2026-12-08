@@ -512,6 +512,11 @@ export function parseGraphSchema(code: string): GraphParseResult {
       errors.push(`${at}.to must reference an existing node id`);
       return;
     }
+    // Self-edges render as invisible zero-length lines and read as phantom
+    // cycle errors; drop them silently so old graphs self-heal.
+    if (e.from === e.to) {
+      return;
+    }
     if (typeof e.toPort !== 'string' || !e.toPort) {
       errors.push(`${at}.toPort is required (string)`);
       return;

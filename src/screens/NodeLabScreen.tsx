@@ -153,10 +153,22 @@ const NodeView: React.FC<NodeViewProps> = ({
   const pos = useRef({ x: node.x, y: node.y });
   pos.current = { x: node.x, y: node.y };
   const start = useRef({ x: 0, y: 0 });
+  const nodeRef = useRef(node);
+  nodeRef.current = node;
+  const defRef = useRef(def);
+  defRef.current = def;
   const moveEndRef = useRef(onMoveEnd);
   moveEndRef.current = onMoveEnd;
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
+  const portPressRef = useRef(onPortPress);
+  portPressRef.current = onPortPress;
+  const wireStartRef = useRef(onWireStart);
+  wireStartRef.current = onWireStart;
+  const wireMoveRef = useRef(onWireMove);
+  wireMoveRef.current = onWireMove;
+  const wireDropRef = useRef(onWireDrop);
+  wireDropRef.current = onWireDrop;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const selectedRef = useRef(selected);
@@ -173,7 +185,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       })
       .onUpdate(e => {
         onMove(
-          node.id,
+          nodeRef.current.id,
           start.current.x + e.translationX / zoomRef.current,
           start.current.y + e.translationY / zoomRef.current
         );
@@ -188,41 +200,76 @@ const NodeView: React.FC<NodeViewProps> = ({
     Gesture.Tap()
       .runOnJS(true)
       .onEnd((_e, success) => {
-        if (success) selectRef.current(node.id);
+        if (success) selectRef.current(nodeRef.current.id);
       })
   ).current;
 
-  const composed = useRef(Gesture.Exclusive(drag, tap)).current;
-
-  // Wire-drag gesture on an output port: a Pan (with a small activation
-  // threshold so quick taps fall through to the tap gesture) that blocks
-  // the canvas pan. Coordinates are derived from the port's canvas position
-  // plus the pan translation — independent of the viewport's screen offset.
-  const wireOutGesture = (nodeId: string, port: string) => {
-    const startPos = portPosition(node, port, def, 'out');
-    const wirePan = Gesture.Pan()
+  // Tap-and-hold (600ms) also selects — useful when taps feel fiddly.
+  const longPress = useRef(
+    Gesture.LongPress()
       .runOnJS(true)
-      .minDistance(6)
-      .blocksExternalGesture(canvasPanGesture)
-      .onStart(() => onWireStart(nodeId, port))
-      .onUpdate(e =>
-        onWireMove(
-          startPos.x + e.translationX / zoomRef.current,
-          startPos.y + e.translationY / zoomRef.current
-        )
-      )
-      .onEnd(() => onWireDrop())
-      .onFinalize(() => onWireDrop());
-    const wireTap = Gesture.Tap()
-      .runOnJS(true)
+      .minDuration(600)
       .onEnd((_e, success) => {
-        if (success) onPortPress(nodeId, port, 'out');
-      });
-    return Gesture.Exclusive(wirePan, wireTap);
-  };
+        if (success) selectRef.current(nodeRef.current.id);
+      })
+  ).current;
+
+  const composed = useRef(Gesture.Exclusive(drag, longPress, tap)).current;
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
+  const outputsKey = outputs.map(p => p.id).join(',');
+
+  // Wire gestures memoized per output port (creating gesture objects every
+  // render forced GestureDetector to re-prepare constantly — the slowdown).
+  // Callbacks read refs so positions stay current as the node moves.
+  const wireStartPos = useRef<Record<string, { x: number; y: number }>>({});
+  const wireGestures = useMemo(() => {
+    const map: Record<string, any> = {};
+    nodeOutputPorts(defRef.current).forEach(p => {
+      const wirePan = Gesture.Pan()
+        .runOnJS(true)
+        .minDistance(6)
+        .blocksExternalGesture(canvasPanGesture)
+        .onStart(() => {
+          wireStartPos.current[p.id] = portPosition(nodeRef.current, p.id, defRef.current, 'out');
+          wireStartRef.current(nodeRef.current.id, p.id);
+        })
+        .onUpdate(e => {
+          const sp = wireStartPos.current[p.id];
+          if (sp) {
+            wireMoveRef.current(
+              sp.x + e.translationX / zoomRef.current,
+              sp.y + e.translationY / zoomRef.current
+            );
+          }
+        })
+        .onEnd(() => wireDropRef.current())
+        .onFinalize(() => wireDropRef.current());
+      const wireTap = Gesture.Tap()
+        .runOnJS(true)
+        .onEnd((_e, success) => {
+          if (success) portPressRef.current(nodeRef.current.id, p.id, 'out');
+        });
+      map[p.id] = Gesture.Exclusive(wirePan, wireTap);
+    });
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outputsKey]);
+
+  const inputTaps = useMemo(() => {
+    const map: Record<string, any> = {};
+    defRef.current.inputs.forEach(p => {
+      map[p.id] = Gesture.Tap()
+        .runOnJS(true)
+        .onEnd((_e, success) => {
+          if (success) portPressRef.current(nodeRef.current.id, p.id, 'in');
+        });
+    });
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputs.map(p => p.id).join(',')]);
+
   const params = def.params ?? [];
   const h = nodeHeight(node, def);
 
@@ -313,41 +360,48 @@ const NodeView: React.FC<NodeViewProps> = ({
         const targeted =
           wireTarget?.nodeId === node.id && wireTarget.port === port.id;
         return (
-          <View
-            key={port.id}
-            style={[
-              styles.port,
-              styles.portIn,
-              { left: p.x - node.x - 9, top: p.y - node.y - 9 },
-              pendingFrom != null && styles.portArmed,
-              targeted && styles.portTargeted,
-            ]}
-          >
-            <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
-          </View>
+          <GestureDetector key={port.id} gesture={inputTaps[port.id]}>
+            <View
+              style={[
+                styles.portHit,
+                { left: p.x - node.x - 20, top: p.y - node.y - 20 },
+              ]}
+            >
+              <View
+                style={[
+                  styles.portDot,
+                  styles.portIn,
+                  pendingFrom != null && styles.portArmed,
+                  targeted && styles.portTargeted,
+                ]}
+              />
+              <Text style={styles.portLabel}>{port.label ?? port.id}</Text>
+            </View>
+          </GestureDetector>
         );
       })}
       {outputs.map(port => {
         const p = portPosition(node, port.id, def, 'out');
+        const active =
+          pendingFrom?.nodeId === node.id && pendingFrom.port === port.id;
         return (
-          <View
-            key={port.id}
-            style={[
-              styles.port,
-              styles.portOut,
-              { left: p.x - node.x - 9, top: p.y - node.y - 9 },
-              pendingFrom?.nodeId === node.id &&
-                pendingFrom.port === port.id &&
-                styles.portActive,
-            ]}
-          >
-            {/* Larger invisible touch target that owns the wire-drag gesture */}
-            <GestureDetector gesture={wireOutGesture(node.id, port.id)}>
-              <View style={styles.portTouchArea}>
-                <Text style={styles.portLabelRight}>{port.label ?? port.id}</Text>
-              </View>
-            </GestureDetector>
-          </View>
+          <GestureDetector key={port.id} gesture={wireGestures[port.id]}>
+            <View
+              style={[
+                styles.portHit,
+                { left: p.x - node.x - 20, top: p.y - node.y - 20 },
+              ]}
+            >
+              <Text style={styles.portLabelRight}>{port.label ?? port.id}</Text>
+              <View
+                style={[
+                  styles.portDot,
+                  styles.portOut,
+                  active && styles.portActive,
+                ]}
+              />
+            </View>
+          </GestureDetector>
         );
       })}
       </View>
@@ -590,7 +644,19 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
 
-  const evalResult = useMemo(() => evaluateGraph(graph), [graph]);
+  // Evaluation doesn't depend on node positions, so key it off a
+  // positions-free document digest — drags no longer re-run the evaluator.
+  const evalKey = useMemo(
+    () =>
+      JSON.stringify({
+        n: graph.nodes.map(n => [n.id, n.kind, n.params, n.label]),
+        e: graph.edges,
+        c: graph.customTypes,
+      }),
+    [graph]
+  );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const evalResult = useMemo(() => evaluateGraph(graph), [evalKey]);
 
   const nodeIssues = useMemo(() => {
     const map = new Map<string, { error: boolean; perf: boolean }>();
@@ -685,6 +751,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     toNodeId: string,
     toPort: string
   ) => {
+    // A node can never wire into itself (self-loops are also invisible
+    // zero-length lines that read as phantom "cycle" errors)
+    if (from.nodeId === toNodeId) {
+      setPendingFrom(null);
+      return;
+    }
     const edges = graph.edges.filter(e => !(e.to === toNodeId && e.toPort === toPort));
     commit({
       ...graph,
@@ -1377,6 +1449,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  // Generous transparent hit area around each port, with a faint ring
+  // hinting at the tappable region
+  portHit: {
+    position: 'absolute',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(0,0,0,0.07)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  portDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+  },
   portIn: {
     backgroundColor: '#fff',
     borderColor: '#FF9500',
@@ -1403,22 +1493,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#666',
     position: 'absolute',
-    left: 16,
+    left: 44,
   },
   portLabelRight: {
     fontSize: 8,
     fontWeight: '700',
     color: '#666',
     position: 'absolute',
-    right: 16,
-  },
-  portTouchArea: {
-    width: 40,
-    height: 40,
-    marginLeft: -20,
-    marginTop: -11,
-    justifyContent: 'center',
-    alignItems: 'center',
+    right: 44,
   },
   edgeHitbox: {
     position: 'absolute',
