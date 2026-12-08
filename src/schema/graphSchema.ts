@@ -33,6 +33,12 @@ export interface ParamDef {
   type: 'number' | 'string' | 'boolean';
   label: string;
   default: unknown;
+  /**
+   * Optional grouping, e.g. on the config node: "app" (type/layout),
+   * "execution" (render loop, rate profiles), "ui" (theme, typography,
+   * spacing defaults — reserved). Drives grouped display later.
+   */
+  section?: string;
 }
 
 export interface NodeKindDef {
@@ -204,10 +210,14 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     inputs: [],
     hasOutput: false,
     params: [
-      { id: 'appType', type: 'string', label: 'App type', default: 'app' },
-      { id: 'layout', type: 'string', label: 'Layout (stack | canvas)', default: 'stack' },
-      { id: 'renderLoop', type: 'boolean', label: 'Render loop', default: false },
-      { id: 'fps', type: 'number', label: 'FPS', default: 30 },
+      { id: 'appType', type: 'string', label: 'App type', default: 'app', section: 'app' },
+      { id: 'layout', type: 'string', label: 'Layout (stack | canvas)', default: 'stack', section: 'app' },
+      { id: 'renderLoop', type: 'boolean', label: 'Render loop', default: false, section: 'execution' },
+      { id: 'fps', type: 'number', label: 'FPS', default: 30, section: 'execution' },
+      // Reserved sections for later:
+      //   execution: defaultMode + named rate profiles (fast/slow/background)
+      //   ui: theme colors, typography scale, spacing, dark mode defaults
+      //   export: bundle id, version, signing team for the Xcode pipeline
     ],
   },
 };
