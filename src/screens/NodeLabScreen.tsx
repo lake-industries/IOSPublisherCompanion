@@ -196,10 +196,6 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       .onTouchesDown(e => {
         const t = e.allTouches[0];
         touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0 };
-        // Immediate select on touch (unless a wire is active)
-        if (!wireActiveRef.current) {
-          selectRef.current(nodeRef.current.id);
-        }
       })
       .onTouchesMove((e, manager) => {
         // Never drag the node while a wire is being drawn/armed
@@ -211,6 +207,11 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       })
       .onStart(() => {
         start.current = { ...pos.current };
+        // Select when the drag actually begins (not on touch-down), so a
+        // quick tap doesn't flash-select before the release decides
+        if (!wireActiveRef.current) {
+          selectRef.current(nodeRef.current.id);
+        }
       })
       .onUpdate(e => {
         onMove(
@@ -373,7 +374,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         .hitSlop({
           top: 22 * inv,
           bottom: 22 * inv,
-          left: 80 * inv,
+          left: 110 * inv,
           right: 60 * inv,
         })
         .onEnd((_e, success) => {
@@ -747,7 +748,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom on the UI thread, anchored to the viewport center.
+  // Pinch zoom on the UI thread, anchored to the pinch focal point (the
+  // midpoint between the two fingers), so zoom tracks where you pinch
+  // instead of drifting toward screen center.
   const pinchGesture = useRef(
     Gesture.Pinch()
       .onStart(() => {
@@ -758,10 +761,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         const z1 = Math.min(2, Math.max(0.4, pinchStartSV.value * e.scale));
         if (z1 !== z0) {
           const k = 1 - z1 / z0;
-          const vx = vpW.value / 2;
-          const vy = vpH.value / 2;
-          offsetX.value = clampXv(offsetX.value + (vx - CANVAS_W / 2 - offsetX.value) * k);
-          offsetY.value = clampYv(offsetY.value + (vy - CANVAS_H / 2 - offsetY.value) * k);
+          // e.focalX/Y are the pinch midpoint in the view's coordinates.
+          // Keep that screen point fixed while scaling about canvas center.
+          offsetX.value = clampXv(offsetX.value + (e.focalX - CANVAS_W / 2 - offsetX.value) * k);
+          offsetY.value = clampYv(offsetY.value + (e.focalY - CANVAS_H / 2 - offsetY.value) * k);
           zoomSV.value = z1;
           runOnJS(syncZoomDisplay)(z1);
         }
@@ -1706,7 +1709,7 @@ const styles = StyleSheet.create({
   // or straight across. portHit is 40x40, port centered at (20,20).
   portAuraIn: {
     right: -60,
-    left: 20,
+    left: 110,
     width: undefined,
     height: 44,
     top: -2,
