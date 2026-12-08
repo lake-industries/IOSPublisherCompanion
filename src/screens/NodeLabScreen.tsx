@@ -205,16 +205,18 @@ const NodeView: React.FC<NodeViewProps> = ({
   ).current;
 
   // Tap-and-hold (600ms) also selects — useful when taps feel fiddly.
+  // onStart fires at activation; onEnd only on release.
   const longPress = useRef(
     Gesture.LongPress()
       .runOnJS(true)
       .minDuration(600)
-      .onEnd((_e, success) => {
-        if (success) selectRef.current(nodeRef.current.id);
-      })
+      .onStart(() => selectRef.current(nodeRef.current.id))
   ).current;
 
   const composed = useRef(Gesture.Exclusive(drag, longPress, tap)).current;
+
+  // Which output port is currently touched (drives the large aura feedback)
+  const [touchingPort, setTouchingPort] = useState<string | null>(null);
 
   const inputs = def.inputs;
   const outputs = nodeOutputPorts(def);
@@ -233,6 +235,7 @@ const NodeView: React.FC<NodeViewProps> = ({
         .blocksExternalGesture(canvasPanGesture)
         .onStart(() => {
           wireStartPos.current[p.id] = portPosition(nodeRef.current, p.id, defRef.current, 'out');
+          setTouchingPort(p.id);
           wireStartRef.current(nodeRef.current.id, p.id);
         })
         .onUpdate(e => {
@@ -244,13 +247,21 @@ const NodeView: React.FC<NodeViewProps> = ({
             );
           }
         })
-        .onEnd(() => wireDropRef.current())
-        .onFinalize(() => wireDropRef.current());
+        .onEnd(() => {
+          setTouchingPort(null);
+          wireDropRef.current();
+        })
+        .onFinalize(() => {
+          setTouchingPort(null);
+          wireDropRef.current();
+        });
       const wireTap = Gesture.Tap()
         .runOnJS(true)
+        .onBegin(() => setTouchingPort(p.id))
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'out');
-        });
+        })
+        .onFinalize(() => setTouchingPort(null));
       map[p.id] = Gesture.Exclusive(wirePan, wireTap);
     });
     return map;
@@ -367,6 +378,10 @@ const NodeView: React.FC<NodeViewProps> = ({
                 { left: p.x - node.x - 20, top: p.y - node.y - 20 },
               ]}
             >
+              {/* Large translucent drop-zone aura while wiring is armed */}
+              {(pendingFrom != null || targeted) && (
+                <View pointerEvents="none" style={[styles.portAura, styles.portAuraIn, targeted && styles.portAuraTargeted]} />
+              )}
               <View
                 style={[
                   styles.portDot,
@@ -392,6 +407,11 @@ const NodeView: React.FC<NodeViewProps> = ({
                 { left: p.x - node.x - 20, top: p.y - node.y - 20 },
               ]}
             >
+              {/* Large translucent aura on touch: immediate feedback that
+                  wiring engaged, extending past the finger */}
+              {(touchingPort === port.id || active) && (
+                <View pointerEvents="none" style={[styles.portAura, styles.portAuraOut]} />
+              )}
               <Text style={styles.portLabelRight}>{port.label ?? port.id}</Text>
               <View
                 style={[
@@ -1466,6 +1486,27 @@ const styles = StyleSheet.create({
     height: 18,
     borderRadius: 9,
     borderWidth: 2,
+  },
+  // Big translucent feedback zone (~3x the hint ring) extending to the
+  // node's side so the finger never hides it. portHit is 40x40 with the
+  // port centered at (20,20).
+  portAura: {
+    position: 'absolute',
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    top: -35,
+  },
+  portAuraOut: {
+    left: 10,
+    backgroundColor: 'rgba(52,199,89,0.16)',
+  },
+  portAuraIn: {
+    right: 10,
+    backgroundColor: 'rgba(255,149,0,0.14)',
+  },
+  portAuraTargeted: {
+    backgroundColor: 'rgba(52,199,89,0.3)',
   },
   portIn: {
     backgroundColor: '#fff',
