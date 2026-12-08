@@ -82,6 +82,9 @@ const CodeEditorScreen: React.FC<NavigationProps> = ({ navigation }) => {
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Code Editor</Text>
+        <TouchableOpacity style={styles.doneBtn} onPress={() => Keyboard.dismiss()}>
+          <Text style={styles.doneBtnText}>Done</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.projectSelector}>
@@ -151,12 +154,26 @@ const styles = StyleSheet.create({
     color: '#666',
   },
   header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     paddingHorizontal: 16,
     paddingTop: 16,
     paddingBottom: 8,
     backgroundColor: '#fff',
     borderBottomWidth: 1,
     borderBottomColor: '#e0e0e0',
+  },
+  doneBtn: {
+    backgroundColor: '#007AFF',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  doneBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
   },
   headerTitle: {
     fontSize: 28,
