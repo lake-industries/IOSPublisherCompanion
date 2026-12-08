@@ -318,7 +318,8 @@ const NodeView: React.FC<NodeViewProps> = ({
           if (wireTimers.current[p.id]) clearTimeout(wireTimers.current[p.id]!);
           setTouchingPort(null);
           wireDropRef.current();
-        });
+        })
+      );
       const wireTap = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
