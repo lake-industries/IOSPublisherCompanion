@@ -6,6 +6,7 @@ import {
   ScrollView,
   TouchableOpacity,
   FlatList,
+  Modal,
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
 import { parseAppSchema } from '../schema/appSchema';
@@ -96,6 +97,7 @@ const SimulatorScreen = () => {
         <GraphRuntime
           key={`${selectedProject.id}:${selectedProject.updatedAt}`}
           schema={result.schema}
+          chrome={!currentSession.fullscreen}
         />
       );
     }
@@ -127,19 +129,22 @@ const SimulatorScreen = () => {
     </ScrollView>
   );
 
-  // Fullscreen mode: run the project as if it were the standalone app,
-  // hiding all companion chrome. Floating chip navigates back.
+  // Fullscreen mode: run the project as if it were the standalone app in a
+  // Modal that covers all companion chrome (tab bar included). The floating
+  // chip navigates back; swipe-to-exit is a logged future direction.
   if (currentSession.fullscreen && selectedProject) {
     return (
-      <View style={styles.fullscreenContainer}>
-        {renderRuntime()}
-        <TouchableOpacity
-          style={styles.exitChip}
-          onPress={() => updateSession({ fullscreen: false })}
-        >
-          <Text style={styles.exitChipText}>✕ Exit</Text>
-        </TouchableOpacity>
-      </View>
+      <Modal visible animationType="fade" statusBarTranslucent>
+        <View style={styles.fullscreenContainer}>
+          {renderRuntime()}
+          <TouchableOpacity
+            style={styles.exitChip}
+            onPress={() => updateSession({ fullscreen: false })}
+          >
+            <Text style={styles.exitChipText}>✕ Exit</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
     );
   }
 
@@ -362,7 +367,7 @@ const styles = StyleSheet.create({
   fullscreenContainer: {
     flex: 1,
     backgroundColor: '#fff',
-    paddingTop: 54,
+    paddingTop: 44,
   },
   exitChip: {
     position: 'absolute',

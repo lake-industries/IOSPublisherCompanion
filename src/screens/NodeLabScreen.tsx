@@ -512,7 +512,9 @@ interface EdgeViewProps {
   onDelete: (id: string) => void;
 }
 
-/** Implicit wire demarcation: signal/data kind -> visual treatment. */
+/** Implicit wire demarcation: signal/data kind -> visual treatment.
+ * Numbers and pulse serials share solid gray (they're both numeric flow);
+ * text is dotted blue, series dotted purple. */
 function wireStyleFor(
   edge: GraphEdge,
   nodes: GraphNode[],
@@ -526,10 +528,7 @@ function wireStyleFor(
   const outPort = nodeOutputPorts(fromDef).find(p => p.id === (edge.fromPort ?? 'out'));
   const inPort = toDef.inputs.find(p => p.id === edge.toPort);
 
-  if (outPort?.signal === 'pulse') {
-    return { color: '#FF9500', dashed: true, coerced: false };
-  }
-  const sourceData = outPort?.data ?? 'number';
+  const sourceData = outPort?.signal === 'pulse' ? 'number' : (outPort?.data ?? 'number');
   const targetData = inPort?.data ?? 'number';
   // Lossy coercion (text into a numeric port) is allowed but quietly flagged.
   const coerced = sourceData === 'text' && targetData === 'number';
@@ -540,7 +539,7 @@ function wireStyleFor(
       : sourceData === 'series'
         ? '#AF52DE'
         : '#8E8E93';
-  return { color, dashed: false, coerced };
+  return { color, dashed: sourceData !== 'number' && !coerced, coerced };
 }
 
 const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => {
@@ -960,7 +959,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         </ScrollView>
       </View>
 
-      <Text style={styles.hint}>
+      <Text style={styles.hint} numberOfLines={2}>
         {placingKind
           ? `Tap anywhere on the canvas to place a ${defOf(placingKind).title} node (tap the toolbar button again to cancel)`
           : pendingFrom
@@ -1169,10 +1168,6 @@ const NodeLabScreen: React.FC<NavigationProps> = ({ navigation }) => {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Node Lab</Text>
-      </View>
-
       <View style={styles.projectSelector}>
         <Text style={styles.selectorLabel}>Project:</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -1360,6 +1355,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 4,
     backgroundColor: '#f5f5f5',
+    // Fixed two-line height: hint text changes (e.g. wiring hints) must
+    // not resize the canvas and shift everything mid-gesture
+    minHeight: 32,
   },
   cycleWarning: {
     fontSize: 11,

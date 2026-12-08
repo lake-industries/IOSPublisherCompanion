@@ -64,7 +64,7 @@ const NodeLabStack = () => {
       <Stack.Screen
         name="NodeLabMain"
         component={NodeLabScreen}
-        options={{ title: 'Node Lab' }}
+        options={{ headerShown: false }}
       />
     </Stack.Navigator>
   );

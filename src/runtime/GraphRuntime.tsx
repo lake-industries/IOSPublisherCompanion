@@ -13,10 +13,13 @@ import {
   GraphRuntimeState,
   HeldState,
   evaluateGraph,
+  toNumber,
 } from '../schema/graphSchema';
 
 interface GraphRuntimeProps {
   schema: GraphSchema;
+  /** false in fullscreen simulation: no companion chrome at all */
+  chrome?: boolean;
 }
 
 /**
@@ -25,7 +28,7 @@ interface GraphRuntimeProps {
  * Source-node state lives here and feeds back into evaluation, so wiring
  * tap.count into math updates outputs on every interaction.
  */
-const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
+const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) => {
   const [pulses, setPulses] = useState<Record<string, number>>({});
   const [taps, setTaps] = useState<Record<string, number>>({});
   const [texts, setTexts] = useState<Record<string, string>>({});
@@ -156,7 +159,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
-      <Text style={styles.outputValue}>{String(values[o.id] ?? 0)}</Text>
+      <Text style={styles.outputValue}>{String(toNumber(values[o.id] ?? 0))}</Text>
     </View>
   );
 
@@ -165,9 +168,11 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
 
   return (
     <View style={styles.container}>
-      <View style={styles.navBar}>
-        <Text style={styles.navTitle}>Graph · {appType}</Text>
-      </View>
+      {chrome && (
+        <View style={styles.navBar}>
+          <Text style={styles.navTitle}>Graph · {appType}</Text>
+        </View>
+      )}
       {isEmpty ? (
         <View style={styles.emptyState}>
           <Text style={styles.emptyText}>Nothing to run yet</Text>
@@ -199,11 +204,13 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
             {issue.message}
           </Text>
         ))}
-        <Text style={styles.hint}>
-          {layout} layout{renderLoopOn ? ' · render loop on' : ''} · {schema.nodes.length} nodes ·{' '}
-          {schema.edges.length} wires
-          {timing ? ` · ${timing.passMs}ms` : ''}
-        </Text>
+        {chrome && (
+          <Text style={styles.hint}>
+            {layout} layout{renderLoopOn ? ' · render loop on' : ''} · {schema.nodes.length} nodes ·{' '}
+            {schema.edges.length} wires
+            {timing ? ` · ${timing.passMs}ms` : ''}
+          </Text>
+        )}
       </View>
     </View>
   );
