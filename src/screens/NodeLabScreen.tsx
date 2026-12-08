@@ -271,6 +271,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   // render forced GestureDetector to re-prepare constantly — the slowdown).
   // Callbacks read refs so positions stay current as the node moves.
   const wireStartPos = useRef<Record<string, { x: number; y: number } | undefined>>({});
+  const wireActivated = useRef<Record<string, boolean>>({});
   const wireManagers = useRef<Record<string, any>>({});
   const wireDownPos = useRef<Record<string, { x: number; y: number }>>({});
 
@@ -280,6 +281,12 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   // port never lets the node move. Release over an input wires; release
   // over nothing stays armed (tap-to-arm). hitSlop extends initiation into
   // the invisible zone where the aura blooms.
+  // Wire pan per output port, manually activated. beginWire fires on
+  // touch-down (aura/hint confirm immediately, selection is cleared), so
+  // there is no threshold race with the node pan. The pan only activates on
+  // actual movement; on release, onFinalize drops the pending wire UNLESS a
+  // target was hit (handled in handleWireDrop). A clean tap therefore leaves
+  // the wire armed (tap-to-arm); tapping the same output again cancels.
   const beginWire = (portId: string) => {
     if (wireStartPos.current[portId]) return;
     wireStartPos.current[portId] = portPosition(nodeRef.current, portId, defRef.current, 'out');
@@ -299,6 +306,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         .onTouchesDown(e => {
           const t = e.allTouches[0];
           wireDownPos.current[p.id] = { x: t?.absoluteX ?? 0, y: t?.absoluteY ?? 0 };
+          wireActivated.current[p.id] = false;
           // Wire starts at touch-down: no threshold, no hold timer
           beginWire(p.id);
         })
@@ -307,6 +315,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           const d = wireDownPos.current[p.id];
           const t = e.allTouches[0];
           if (d && t && Math.hypot(t.absoluteX - d.x, t.absoluteY - d.y) > 6) {
+            wireActivated.current[p.id] = true;
             manager.activate();
           }
         })
@@ -324,7 +333,13 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         })
         .onFinalize(() => {
           setTouchingPort(null);
-          wireDropRef.current();
+          // Only drop (complete/clear) if the pan actually dragged.
+          // A tap release leaves the wire armed for tap-to-complete.
+          if (wireActivated.current[p.id]) {
+            wireActivated.current[p.id] = false;
+            wireStartPos.current[p.id] = undefined;
+            wireDropRef.current();
+          }
         })
       );
       const wireTap = blockNodeGestures(
@@ -333,9 +348,19 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         .hitSlop({ top: 30, bottom: 30, left: 20, right: 110 })
         .onBegin(() => setTouchingPort(p.id))
         .onEnd((_e, success) => {
+          // Tap release on an output: the pan armed the wire at touch-down;
+          // leave it armed. (Tapping the same output again is handled by the
+          // input-tap cancel path via a dedicated cancel.)
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'out');
         })
-        .onFinalize(() => setTouchingPort(null))
+        .onFinalize(() => {
+          setTouchingPort(null);
+          // Tap finalize: the pan never activated, so clear the per-port
+          // start marker so the NEXT touch can beginWire fresh. The armed
+          // wire (pendingFrom/wireDrag) intentionally stays for tap-to-
+          // complete.
+          wireStartPos.current[p.id] = undefined;
+        })
       );
       map[p.id] = Gesture.Exclusive(wirePan, wireTap);
     });
@@ -849,9 +874,15 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   const handlePortPress = useCallback((nodeId: string, port: string, dir: 'in' | 'out') => {
     if (dir === 'out') {
-      setPendingFrom(prev =>
-        prev?.nodeId === nodeId && prev.port === port ? null : { nodeId, port }
-      );
+      const pf = pendingFromRef.current;
+      const wasArmedHere = pf?.nodeId === nodeId && pf?.port === port;
+      if (wasArmedHere) {
+        // Tap the armed output again: cancel the wire fully
+        wireDrag.current = null;
+        wireActiveRef.current = false;
+        setWireTarget(null);
+        setPendingFrom(null);
+      }
       return;
     }
     const pf = pendingFromRef.current;
@@ -1022,14 +1053,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               : graph.nodes.length === 0
                 ? 'Pick a type above, then tap the canvas to place it'
                 : '';
-        // TEMP diagnostics: show wiring state to trace the works-once bug
-        const dbg = `pendingFrom=${pendingFrom ? pendingFrom.nodeId + '.' + pendingFrom.port : 'null'} wireDrag=${wireDrag.current ? wireDrag.current.nodeId : 'null'} active=${wireActiveRef.current} edges=${graph.edges.length}`;
-        return (
+        return hintText ? (
           <View pointerEvents="none" style={styles.hintOverlay}>
-            {hintText ? <Text style={styles.hint} numberOfLines={2}>{hintText}</Text> : null}
-            <Text style={styles.debugLine}>{dbg}</Text>
+            <Text style={styles.hint} numberOfLines={2}>{hintText}</Text>
           </View>
-        );
+        ) : null;
       })()}
 
       {(errorCount > 0 || perfCount > 0) && (
