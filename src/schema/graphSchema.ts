@@ -26,6 +26,12 @@ export interface PortDef {
    * (edge-triggered). Documentary for now; drives validation later.
    */
   signal?: 'value' | 'pulse';
+  /**
+   * Data type carried by this port. Internal only — users never pick
+   * types; the wire/port visuals demarcate them implicitly, and numeric
+   * ports quietly coerce (amber-flagged on the wire when lossy).
+   */
+  data?: 'number' | 'text' | 'series';
 }
 
 export interface ParamDef {
@@ -134,7 +140,10 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     title: 'Text Input',
     family: 'source',
     inputs: [],
-    outputs: [{ id: 'length', label: 'Length' }],
+    outputs: [
+      { id: 'length', label: 'Length' },
+      { id: 'text', label: 'Text', data: 'text' },
+    ],
     params: [
       { id: 'placeholder', type: 'string', label: 'Placeholder', default: 'Type here' },
       { id: 'x', type: 'number', label: 'Screen X', default: 0 },
@@ -555,8 +564,8 @@ export interface GraphIssue {
 }
 
 export interface GraphEvalResult {
-  /** value at each node's output port, keyed "nodeId:port" (+ "nodeId" alias) */
-  values: Record<string, number>;
+  /** value at each node's output port, keyed "nodeId:port" (+ "nodeId" alias). Numbers, text, or series. */
+  values: Record<string, unknown>;
   /** error-severity messages (kept for existing UI/tests) */
   errors: string[];
   /** structured findings: evaluation errors and performance flags */
@@ -569,6 +578,19 @@ export interface GraphEvalResult {
    * this after evaluation (idempotent — re-evaluating with it is stable).
    */
   held?: Record<string, HeldState>;
+}
+
+/** Smart coercion into a numeric context: numbers pass through, text is
+ * parsed, booleans become 1/0, series contribute their length. */
+export function toNumber(v: unknown): number {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'string') {
+    const n = parseFloat(v);
+    return Number.isNaN(n) ? 0 : n;
+  }
+  if (Array.isArray(v)) return v.length;
+  return 0;
 }
 
 /** Latched state for state-family nodes (counter/store), persisted by the runtime between evaluations. */
@@ -659,7 +681,7 @@ export function evaluateGraph(
   runtime?: GraphRuntimeState,
   budgetMs = 16
 ): GraphEvalResult {
-  const values: Record<string, number> = {};
+  const values: Record<string, unknown> = {};
   const errors: string[] = [];
   const issues: GraphIssue[] = [];
   const nextHeld: Record<string, HeldState> = {};
@@ -673,13 +695,18 @@ export function evaluateGraph(
     }
   };
 
-  const inputOf = (nodeId: string, port: string, visiting: Set<string>): number => {
+  /** Raw wired value (number, text, or series); 0 when unwired. */
+  const inputOf = (nodeId: string, port: string, visiting: Set<string>): unknown => {
     const edge = graph.edges.find(e => e.to === nodeId && e.toPort === port);
     if (!edge) return 0;
     return evalNode(edge.from, edge.fromPort ?? 'out', visiting);
   };
 
-  const evalNode = (nodeId: string, outPort: string, visiting: Set<string>): number => {
+  /** Numeric input with smart coercion. */
+  const numOf = (nodeId: string, port: string, visiting: Set<string>): number =>
+    toNumber(inputOf(nodeId, port, visiting));
+
+  const evalNode = (nodeId: string, outPort: string, visiting: Set<string>): unknown => {
     const cacheKey = `${nodeId}:${outPort}`;
     if (cacheKey in values) return values[cacheKey];
     const node = byId.get(nodeId);
@@ -690,7 +717,7 @@ export function evaluateGraph(
       return 0;
     }
     visiting.add(cacheKey);
-    let result = 0;
+    let result: unknown = 0;
     switch (node.kind) {
       case 'const': {
         const v = node.params?.value;
@@ -698,17 +725,17 @@ export function evaluateGraph(
         break;
       }
       case 'add':
-        result = inputOf(nodeId, 'a', visiting) + inputOf(nodeId, 'b', visiting);
+        result = numOf(nodeId, 'a', visiting) + numOf(nodeId, 'b', visiting);
         break;
       case 'subtract':
-        result = inputOf(nodeId, 'a', visiting) - inputOf(nodeId, 'b', visiting);
+        result = numOf(nodeId, 'a', visiting) - numOf(nodeId, 'b', visiting);
         break;
       case 'multiply':
-        result = inputOf(nodeId, 'a', visiting) * inputOf(nodeId, 'b', visiting);
+        result = numOf(nodeId, 'a', visiting) * numOf(nodeId, 'b', visiting);
         break;
       case 'divide': {
-        const divisor = inputOf(nodeId, 'b', visiting);
-        result = divisor === 0 ? 0 : inputOf(nodeId, 'a', visiting) / divisor;
+        const divisor = numOf(nodeId, 'b', visiting);
+        result = divisor === 0 ? 0 : numOf(nodeId, 'a', visiting) / divisor;
         break;
       }
       case 'output':
@@ -722,8 +749,8 @@ export function evaluateGraph(
         result = runtime?.pulses?.[nodeId] ?? 0;
         break;
       case 'counter': {
-        const trig = inputOf(nodeId, 'trigger', visiting);
-        const rst = inputOf(nodeId, 'reset', visiting);
+        const trig = numOf(nodeId, 'trigger', visiting);
+        const rst = numOf(nodeId, 'reset', visiting);
         const stepParam = node.params?.step;
         const step = typeof stepParam === 'number' ? stepParam : 1;
         const prev = runtime?.held?.[nodeId] ?? { value: 0, trigger: 0, reset: 0 };
@@ -743,7 +770,7 @@ export function evaluateGraph(
         break;
       }
       case 'store': {
-        const trig = inputOf(nodeId, 'trigger', visiting);
+        const trig = numOf(nodeId, 'trigger', visiting);
         const initParam = node.params?.initial;
         const initial = typeof initParam === 'number' ? initParam : 0;
         const prev = runtime?.held?.[nodeId] ?? { value: initial, trigger: 0, reset: 0 };
@@ -757,15 +784,17 @@ export function evaluateGraph(
         result = value;
         break;
       }
-      case 'textinput':
-        result = (runtime?.texts?.[nodeId] ?? '').length;
+      case 'textinput': {
+        const text = runtime?.texts?.[nodeId] ?? '';
+        result = outPort === 'text' ? text : text.length;
         break;
+      }
       case 'label':
         result = inputOf(nodeId, 'v', visiting);
         break;
       case 'compare': {
-        const a = inputOf(nodeId, 'a', visiting);
-        const b = inputOf(nodeId, 'b', visiting);
+        const a = numOf(nodeId, 'a', visiting);
+        const b = numOf(nodeId, 'b', visiting);
         const op = String(node.params?.op ?? '>').trim();
         switch (op) {
           case '==': result = a === b ? 1 : 0; break;
@@ -779,19 +808,19 @@ export function evaluateGraph(
         break;
       }
       case 'gate':
-        result = inputOf(nodeId, 'open', visiting) !== 0 ? inputOf(nodeId, 'in', visiting) : 0;
+        result = numOf(nodeId, 'open', visiting) !== 0 ? inputOf(nodeId, 'in', visiting) : 0;
         break;
       case 'and':
-        result = inputOf(nodeId, 'a', visiting) !== 0 && inputOf(nodeId, 'b', visiting) !== 0 ? 1 : 0;
+        result = numOf(nodeId, 'a', visiting) !== 0 && numOf(nodeId, 'b', visiting) !== 0 ? 1 : 0;
         break;
       case 'or':
-        result = inputOf(nodeId, 'a', visiting) !== 0 || inputOf(nodeId, 'b', visiting) !== 0 ? 1 : 0;
+        result = numOf(nodeId, 'a', visiting) !== 0 || numOf(nodeId, 'b', visiting) !== 0 ? 1 : 0;
         break;
       case 'not':
-        result = inputOf(nodeId, 'a', visiting) === 0 ? 1 : 0;
+        result = numOf(nodeId, 'a', visiting) === 0 ? 1 : 0;
         break;
       case 'select':
-        result = inputOf(nodeId, 'cond', visiting) !== 0
+        result = numOf(nodeId, 'cond', visiting) !== 0
           ? inputOf(nodeId, 'a', visiting)
           : inputOf(nodeId, 'b', visiting);
         break;
@@ -806,7 +835,7 @@ export function evaluateGraph(
         if (def?.expression) {
           const scope: Record<string, number> = {};
           def.inputs.forEach(p => {
-            scope[p.id] = inputOf(nodeId, p.id, visiting);
+            scope[p.id] = numOf(nodeId, p.id, visiting);
           });
           def.params?.forEach(p => {
             const v = node.params?.[p.id];

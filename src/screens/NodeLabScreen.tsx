@@ -108,7 +108,7 @@ function nodeHeight(node: GraphNode, def: NodeKindDef): number {
 interface NodeViewProps {
   node: GraphNode;
   def: NodeKindDef;
-  value: number | undefined;
+  value: unknown;
   selected: boolean;
   hasError: boolean;
   isSlow: boolean;
@@ -362,6 +362,37 @@ interface EdgeViewProps {
   onDelete: (id: string) => void;
 }
 
+/** Implicit wire demarcation: signal/data kind -> visual treatment. */
+function wireStyleFor(
+  edge: GraphEdge,
+  nodes: GraphNode[],
+  defOf: (kind: string) => NodeKindDef
+): { color: string; dashed: boolean; coerced: boolean } {
+  const from = nodes.find(n => n.id === edge.from);
+  const to = nodes.find(n => n.id === edge.to);
+  if (!from || !to) return { color: '#8E8E93', dashed: false, coerced: false };
+  const fromDef = defOf(from.kind);
+  const toDef = defOf(to.kind);
+  const outPort = nodeOutputPorts(fromDef).find(p => p.id === (edge.fromPort ?? 'out'));
+  const inPort = toDef.inputs.find(p => p.id === edge.toPort);
+
+  if (outPort?.signal === 'pulse') {
+    return { color: '#FF9500', dashed: true, coerced: false };
+  }
+  const sourceData = outPort?.data ?? 'number';
+  const targetData = inPort?.data ?? 'number';
+  // Lossy coercion (text into a numeric port) is allowed but quietly flagged.
+  const coerced = sourceData === 'text' && targetData === 'number';
+  const color = coerced
+    ? '#FF9500'
+    : sourceData === 'text'
+      ? '#007AFF'
+      : sourceData === 'series'
+        ? '#AF52DE'
+        : '#8E8E93';
+  return { color, dashed: false, coerced };
+}
+
 const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => {
   const from = nodes.find(n => n.id === edge.from);
   const to = nodes.find(n => n.id === edge.to);
@@ -372,6 +403,7 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
   const dy = p2.y - p1.y;
   const len = Math.hypot(dx, dy);
   const angle = Math.atan2(dy, dx);
+  const wire = wireStyleFor(edge, nodes, defOf);
 
   return (
     <Pressable
@@ -391,7 +423,19 @@ const EdgeView: React.FC<EdgeViewProps> = ({ edge, nodes, defOf, onDelete }) => 
         ])
       }
     >
-      <View style={styles.edgeLine} />
+      <View
+        style={[
+          styles.edgeLine,
+          { backgroundColor: wire.dashed ? 'transparent' : wire.color },
+          wire.dashed && {
+            height: 0,
+            borderTopWidth: 2,
+            borderStyle: 'dashed',
+            borderColor: wire.color,
+          },
+        ]}
+      />
+      {wire.coerced && <View style={styles.edgeCoercedDot} />}
     </Pressable>
   );
 };
@@ -1385,6 +1429,15 @@ const styles = StyleSheet.create({
   edgeLine: {
     height: 2,
     backgroundColor: '#8E8E93',
+  },
+  edgeCoercedDot: {
+    position: 'absolute',
+    left: '50%',
+    top: 3,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#FF9500',
   },
   inspector: {
     backgroundColor: '#fff',

@@ -258,6 +258,30 @@ describe('evaluateGraph', () => {
     expect(values.notN).toBe(1);   // NOT 0
   });
 
+  it('text outputs flow as text and coerce into numeric ports', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'txt', kind: 'textinput', x: 0, y: 0 },
+        { id: 'lbl', kind: 'label', x: 0, y: 0 },
+        { id: 'add1', kind: 'add', x: 0, y: 0 },
+        { id: 'one', kind: 'const', x: 0, y: 0, params: { value: 1 } },
+      ],
+      edges: [
+        { id: 'e1', from: 'txt', fromPort: 'text', to: 'lbl', toPort: 'v' },
+        { id: 'e2', from: 'txt', fromPort: 'text', to: 'add1', toPort: 'a' },
+        { id: 'e3', from: 'one', to: 'add1', toPort: 'b' },
+      ],
+    };
+    const numeric = evaluateGraph(graph, { texts: { txt: '12' } });
+    expect(numeric.values.lbl).toBe('12'); // label keeps raw text
+    expect(numeric.values.add1).toBe(13);  // math port coerces "12"
+
+    const junk = evaluateGraph(graph, { texts: { txt: 'abc' } });
+    expect(junk.values.lbl).toBe('abc');
+    expect(junk.values.add1).toBe(1); // unparsable text coerces to 0
+  });
+
   it('gate blocks when closed', () => {
     const graph: GraphSchema = {
       format: 'ipc-graph@2',

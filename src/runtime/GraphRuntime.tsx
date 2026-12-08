@@ -31,7 +31,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema }) => {
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [held, setHeld] = useState<Record<string, HeldState>>({});
   // Log sink traces: nodeId -> recent entries (capped)
-  const [logs, setLogs] = useState<Record<string, { value: number; at: number }[]>>({});
+  const [logs, setLogs] = useState<Record<string, { value: unknown; at: number }[]>>({});
 
   const runtimeState: GraphRuntimeState = useMemo(
     () => ({ pulses, taps, texts, held }),
