@@ -288,6 +288,7 @@ const NodeView: React.FC<NodeViewProps> = ({
         Gesture.Pan()
         .runOnJS(true)
         .manualActivation(true)
+        .hitSlop({ top: 30, bottom: 30, left: 20, right: 70 })
         .blocksExternalGesture(canvasPanGesture)
         .onTouchesDown(e => {
           const t = e.allTouches[0];
@@ -331,6 +332,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       const wireTap = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
+        .hitSlop({ top: 30, bottom: 30, left: 20, right: 70 })
         .onBegin(() => setTouchingPort(p.id))
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'out');
@@ -349,6 +351,7 @@ const NodeView: React.FC<NodeViewProps> = ({
       map[p.id] = blockNodeGestures(
         Gesture.Tap()
         .runOnJS(true)
+        .hitSlop({ top: 20, bottom: 20, left: 60, right: 20 })
         .onEnd((_e, success) => {
           if (success) portPressRef.current(nodeRef.current.id, p.id, 'in');
         })
