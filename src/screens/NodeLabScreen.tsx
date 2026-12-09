@@ -697,6 +697,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   useAnimatedReaction(
     () => ({ x: offsetX.value, y: offsetY.value, z: zoomSV.value }),
     cur => {
+      'worklet';
       const changed = Math.abs(cur.z - zoomRef.current) > 0.001;
       offsetRef.current = { x: cur.x, y: cur.y };
       zoomRef.current = cur.z;
