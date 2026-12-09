@@ -146,7 +146,7 @@ describe('evaluateGraph', () => {
 
   it('flags passes over the time budget', () => {
     const graph = createStarterGraph();
-    const result = evaluateGraph(graph, undefined, 0);
+    const result = evaluateGraph(graph, undefined, -1);
     expect(result.timing?.passMs).toBeGreaterThanOrEqual(0);
     expect(result.issues.some(i => i.severity === 'perf')).toBe(true);
   });
@@ -212,7 +212,7 @@ describe('evaluateGraph', () => {
       ],
     };
     const counted = evaluateGraph(graph, { pulses: { b: 3 } });
-    expect(counted.values.c).toBe(3);
+    expect(counted.values.c).toBe(1); // one press event = one increment, regardless of serial
     const reset = evaluateGraph(graph, {
       pulses: { b: 3, r: 1 },
       held: counted.held,

@@ -180,15 +180,16 @@ export function exportGraphToSwift(graph: GraphSchema): SwiftExportResult {
         lines.push(`        TextField("${n.params?.placeholder ?? 'Type here'}", text: $${name}Text)${pos}`);
         break;
       case 'output':
-      case 'label': {
-        const expr = nodeExpr(n, edges, names, graph, new Set());
-        const title = String(n.params?.title ?? n.label ?? '');
-        lines.push(`        Text("${title}\\(${expr})")${pos}`);
-        break;
-      }
+      case 'label':
       case 'log': {
-        const expr = nodeExpr(n, edges, names, graph, new Set());
-        lines.push(`        Text("log: \\(${expr})")${pos}  // ${n.params?.title ?? 'Log'}`);
+        // Sinks inline their value input, not their own (absent) expression
+        const e = edges.find(ed => ed.to === n.id && ed.toPort === 'v');
+        const expr = e
+          ? exprForNode(e.from, edges, names, graph, new Set())
+          : '0';
+        const title = String(n.params?.title ?? n.label ?? '');
+        const prefix = n.kind === 'log' ? 'log: ' : title;
+        lines.push(`        Text("${prefix}\\(${expr})")${pos}`);
         break;
       }
     }

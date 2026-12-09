@@ -39,6 +39,7 @@ describe('exportGraphToSwift', () => {
   it('inlines math expressions', () => {
     const g = createStarterGraph();
     const { swift } = exportGraphToSwift(g);
+    // consts inline as literals into the add expression
     expect(swift).toContain('(2 + 3)');
   });
 });
