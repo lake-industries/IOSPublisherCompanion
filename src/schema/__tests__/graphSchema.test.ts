@@ -294,6 +294,35 @@ describe('evaluateGraph', () => {
     expect(evaluateGraph(graph).values.g).toBe(0);
   });
 
+  it('accumulate builds a series; list passes it through', () => {
+    const graph: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        { id: 'b', kind: 'button', x: 0, y: 0 },
+        { id: 'v', kind: 'const', x: 0, y: 0, params: { value: 9 } },
+        { id: 'acc', kind: 'accumulate', x: 0, y: 0 },
+        { id: 'lst', kind: 'list', x: 0, y: 0 },
+      ],
+      edges: [
+        { id: 'e1', from: 'v', to: 'acc', toPort: 'value' },
+        { id: 'e2', from: 'b', fromPort: 'pressed', to: 'acc', toPort: 'trigger' },
+        { id: 'e3', from: 'acc', fromPort: 'series', to: 'lst', toPort: 'series' },
+      ],
+    };
+    const r0 = evaluateGraph(graph);
+    expect(r0.values.acc).toEqual([]);
+    const r1 = evaluateGraph(graph, { pulses: { b: 1 }, held: r0.held });
+    expect(r1.values.acc).toEqual([9]);
+    expect(r1.values.lst).toEqual([9]); // list passes series through
+    const r2 = evaluateGraph(graph, { pulses: { b: 2 }, held: r1.held });
+    expect(r2.values.acc).toEqual([9, 9]);
+    // clear pulse empties
+    const graph2: GraphSchema = JSON.parse(JSON.stringify(graph));
+    graph2.edges.push({ id: 'e4', from: 'b', fromPort: 'pressed', to: 'acc', toPort: 'clear' });
+    const r3 = evaluateGraph(graph2, { pulses: { b: 3 }, held: r2.held });
+    expect(r3.values.acc).toEqual([]);
+  });
+
   it('store latches the input on trigger and holds it after', () => {
     const graph: GraphSchema = {
       format: 'ipc-graph@2',
@@ -307,13 +336,10 @@ describe('evaluateGraph', () => {
         { id: 'e2', from: 'b', fromPort: 'pressed', to: 's', toPort: 'trigger' },
       ],
     };
-    // Before any trigger: initial value
     const idle = evaluateGraph(graph);
     expect(idle.values.s).toBe(0);
-    // Trigger: latch 42
     const latched = evaluateGraph(graph, { pulses: { b: 1 } });
     expect(latched.values.s).toBe(42);
-    // Input changes without a new pulse: still 42
     const graph2: GraphSchema = JSON.parse(JSON.stringify(graph));
     graph2.nodes[0].params = { value: 7 };
     const heldAfter = evaluateGraph(graph2, { pulses: { b: 1 }, held: latched.held });

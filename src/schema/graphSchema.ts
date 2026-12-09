@@ -188,6 +188,32 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     params: [{ id: 'initial', type: 'number', label: 'Initial', default: 0 }],
     swift: '// @State held value; latched from input on trigger',
   },
+  accumulate: {
+    kind: 'accumulate',
+    title: 'Accumulate',
+    family: 'state',
+    inputs: [
+      { id: 'value', label: 'Value' },
+      { id: 'trigger', label: 'Add', signal: 'pulse' },
+      { id: 'clear', label: 'Clear', signal: 'pulse' },
+    ],
+    outputs: [{ id: 'series', label: 'Series', data: 'series' }],
+    params: [{ id: 'max', type: 'number', label: 'Max items', default: 50 }],
+    swift: '// @State array; appends value on trigger, clears on clear',
+  },
+  list: {
+    kind: 'list',
+    title: 'List',
+    family: 'sink',
+    inputs: [{ id: 'series', label: 'Series', data: 'series' }],
+    outputs: [],
+    params: [
+      { id: 'title', type: 'string', label: 'Title', default: '' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// List view rendering the wired series',
+  },
   label: {
     kind: 'label',
     title: 'Label',
@@ -598,13 +624,17 @@ export function toNumber(v: unknown): number {
   return 0;
 }
 
-/** Latched state for state-family nodes (counter/store), persisted by the runtime between evaluations. */
+/** Latched state for state-family nodes (counter/store/accumulate), persisted by the runtime between evaluations. */
 export interface HeldState {
   value: number;
   /** highest trigger serial already consumed */
   trigger: number;
   /** highest reset serial already consumed */
   reset: number;
+  /** accumulate: the latched series */
+  series?: unknown[];
+  /** accumulate: highest clear serial consumed */
+  clear?: number;
 }
 
 /** Live interaction state for event-source nodes, fed in by the runtime. */
@@ -831,6 +861,32 @@ export function evaluateGraph(
         break;
       case 'log':
         result = inputOf(nodeId, 'v', visiting);
+        break;
+      case 'accumulate': {
+        const trig = numOf(nodeId, 'trigger', visiting);
+        const clr = numOf(nodeId, 'clear', visiting);
+        const prev = runtime?.held?.[nodeId];
+        let series = prev?.series ? [...prev.series] : [];
+        let trigger = prev?.trigger ?? 0;
+        let clearSeen = prev?.clear ?? 0;
+        if (clr > clearSeen) {
+          series = [];
+          clearSeen = clr;
+        }
+        if (trig > trigger) {
+          const maxParam = node.params?.max;
+          const max = typeof maxParam === 'number' && maxParam > 0 ? maxParam : 50;
+          series.push(inputOf(nodeId, 'value', visiting));
+          if (series.length > max) series = series.slice(series.length - max);
+          trigger = trig;
+        }
+        nextHeld[nodeId] = { value: series.length, trigger, reset: 0, series, clear: clearSeen };
+        result = series;
+        break;
+      }
+      case 'list':
+        // Pure viewer: pass the series through (display handled by runtime)
+        result = inputOf(nodeId, 'series', visiting);
         break;
       case 'config':
         // App-level settings node; contributes no value.

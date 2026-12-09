@@ -82,6 +82,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const controls = schema.nodes.filter(isControl);
   const labels = schema.nodes.filter(n => n.kind === 'label');
   const logNodes = schema.nodes.filter(n => n.kind === 'log');
+  const listNodes = schema.nodes.filter(n => n.kind === 'list');
   const outputs = schema.nodes.filter(n => n.kind === 'output');
 
   const positioned = (n: GraphNode) =>
@@ -156,6 +157,29 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     );
   };
 
+  const renderList = (n: GraphNode) => {
+    const raw = values[n.id];
+    const series = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+    return (
+      <View key={n.id} style={[styles.logCard, positioned(n)]}>
+        {String(n.params?.title ?? '') ? (
+          <Text style={styles.logTitle}>{String(n.params?.title)}</Text>
+        ) : null}
+        <ScrollView style={styles.logScroll} nestedScrollEnabled>
+          {series.length === 0 ? (
+            <Text style={styles.logEmpty}>(empty)</Text>
+          ) : (
+            [...series].reverse().map((item, i) => (
+              <Text key={i} style={styles.logEntry}>
+                {typeof item === 'object' && item !== null ? JSON.stringify(item) : String(item)}
+              </Text>
+            ))
+          )}
+        </ScrollView>
+      </View>
+    );
+  };
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -164,7 +188,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   );
 
   const isEmpty =
-    controls.length === 0 && labels.length === 0 && logNodes.length === 0 && outputs.length === 0;
+    controls.length === 0 && labels.length === 0 && logNodes.length === 0 && listNodes.length === 0 && outputs.length === 0;
 
   return (
     <View style={styles.container}>
@@ -185,6 +209,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {controls.map(renderControl)}
           {labels.map(renderLabel)}
           {logNodes.map(renderLog)}
+          {listNodes.map(renderList)}
           {outputs.map(renderOutputCard)}
         </View>
       ) : (
@@ -192,6 +217,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {controls.map(renderControl)}
           {labels.map(renderLabel)}
           {logNodes.map(renderLog)}
+          {listNodes.map(renderList)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
       )}
