@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
+  useAnimatedReaction,
   withDecay,
   runOnJS,
 } from 'react-native-reanimated';
@@ -673,12 +674,21 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const zoomRef = useRef(1);
 
   // JS-side mirrors so existing logic (hit-testing, clamp, tap coords)
-  // keeps working against shared values.
+  // keeps working against shared values. Synced via useAnimatedReaction
+  // (stable) rather than runOnJS of a per-render closure (crashes).
   const offsetRef = useRef({ x: 0, y: 0 });
-  const syncZoomDisplay = (z: number) => setZoomDisplay(z);
-  const syncPanRef = () => {
-    offsetRef.current = { x: offsetX.value, y: offsetY.value };
-  };
+  const syncZoomDisplay = useCallback((z: number) => setZoomDisplay(z), []);
+  useAnimatedReaction(
+    () => ({ x: offsetX.value, y: offsetY.value, z: zoomSV.value }),
+    cur => {
+      const changed = Math.abs(cur.z - zoomRef.current) > 0.001;
+      offsetRef.current = { x: cur.x, y: cur.y };
+      zoomRef.current = cur.z;
+      if (changed) {
+        runOnJS(syncZoomDisplay)(cur.z);
+      }
+    }
+  );
   // Pan/pinch anchors and viewport size as shared values so worklets never
   // read JS refs cross-thread (that cross-thread read was the pinch lag and
   // the centering jump).
@@ -722,8 +732,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           velocity: e.velocityY,
           clamp: [-CANVAS_H, 400],
         });
-        // Mirror to JS refs for hit-testing once motion settles
-        runOnJS(syncPanRef)();
       })
   ).current;
 
@@ -766,7 +774,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           offsetX.value = clampXv(offsetX.value + (e.focalX - CANVAS_W / 2 - offsetX.value) * k);
           offsetY.value = clampYv(offsetY.value + (e.focalY - CANVAS_H / 2 - offsetY.value) * k);
           zoomSV.value = z1;
-          runOnJS(syncZoomDisplay)(z1);
         }
       })
   ).current;
