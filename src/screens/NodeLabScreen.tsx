@@ -702,28 +702,22 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const graphRef = useRef(graph);
   graphRef.current = graph;
 
-  // Worklet-friendly clamps (no JS refs inside worklets)
-  const clampXv = (x: number) => {
-    'worklet';
-    return Math.min(400, Math.max(-CANVAS_W, x));
-  };
-  const clampYv = (y: number) => {
-    'worklet';
-    return Math.min(400, Math.max(-CANVAS_H, y));
-  };
-
   // Canvas pan on the UI thread with flick momentum via withDecay.
+  // Clamps are inlined because worklets cannot call component-scope fns.
   const canvasPanGesture = useRef(
     Gesture.Pan()
       .onStart(() => {
+        'worklet';
         panStartX.value = offsetX.value;
         panStartY.value = offsetY.value;
       })
       .onUpdate(e => {
-        offsetX.value = clampXv(panStartX.value + e.translationX);
-        offsetY.value = clampYv(panStartY.value + e.translationY);
+        'worklet';
+        offsetX.value = Math.min(400, Math.max(-CANVAS_W, panStartX.value + e.translationX));
+        offsetY.value = Math.min(400, Math.max(-CANVAS_H, panStartY.value + e.translationY));
       })
       .onEnd(e => {
+        'worklet';
         offsetX.value = withDecay({
           velocity: e.velocityX,
           clamp: [-CANVAS_W, 400],
@@ -756,23 +750,24 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom on the UI thread, anchored to the pinch focal point (the
-  // midpoint between the two fingers), so zoom tracks where you pinch
-  // instead of drifting toward screen center.
+  // Pinch zoom on the UI thread, anchored to the pinch focal point. Clamps
+  // inlined (worklets cannot call component-scope functions).
   const pinchGesture = useRef(
     Gesture.Pinch()
       .onStart(() => {
+        'worklet';
         pinchStartSV.value = zoomSV.value;
       })
       .onUpdate(e => {
+        'worklet';
         const z0 = zoomSV.value;
         const z1 = Math.min(2, Math.max(0.4, pinchStartSV.value * e.scale));
         if (z1 !== z0) {
           const k = 1 - z1 / z0;
-          // e.focalX/Y are the pinch midpoint in the view's coordinates.
-          // Keep that screen point fixed while scaling about canvas center.
-          offsetX.value = clampXv(offsetX.value + (e.focalX - CANVAS_W / 2 - offsetX.value) * k);
-          offsetY.value = clampYv(offsetY.value + (e.focalY - CANVAS_H / 2 - offsetY.value) * k);
+          const fx = e.focalX - CANVAS_W / 2 - offsetX.value;
+          const fy = e.focalY - CANVAS_H / 2 - offsetY.value;
+          offsetX.value = Math.min(400, Math.max(-CANVAS_W, offsetX.value + fx * k));
+          offsetY.value = Math.min(400, Math.max(-CANVAS_H, offsetY.value + fy * k));
           zoomSV.value = z1;
         }
       })
@@ -954,8 +949,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [wireTarget, setWireTarget] = useState<{ nodeId: string; port: string } | null>(null);
   const wireTargetRef = useRef(wireTarget);
   wireTargetRef.current = wireTarget;
-  // Registry of input port positions in canvas coords for hit-testing
-  const inputPortPositions = useRef(new Map<string, { x: number; y: number }>());
+  // Registry of input port drop rectangles (canvas coords), matched to the
+  // aura bars: 110px left of the port, 60px into the node, 22px above/below.
+  const inputPortRects = useRef(new Map<string, { x1: number; y1: number; x2: number; y2: number }>());
 
   const handleWireStart = useCallback((nodeId: string, port: string) => {
     wireDrag.current = { nodeId, port };
@@ -969,9 +965,11 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const handleWireMove = useCallback((canvasX: number, canvasY: number) => {
     if (!wireDrag.current) return;
     let found: { nodeId: string; port: string } | null = null;
-    inputPortPositions.current.forEach((pos, key) => {
-      const dist = Math.hypot(pos.x - canvasX, pos.y - canvasY);
-      if (dist < 60) {
+    inputPortRects.current.forEach((rect, key) => {
+      if (
+        canvasX >= rect.x1 && canvasX <= rect.x2 &&
+        canvasY >= rect.y1 && canvasY <= rect.y2
+      ) {
         const [nodeId, port] = key.split(':');
         found = { nodeId, port };
       }
@@ -992,7 +990,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   }, []);
 
   const registerInputPort = useCallback((nodeId: string, port: string, x: number, y: number) => {
-    inputPortPositions.current.set(`${nodeId}:${port}`, { x, y });
+    inputPortRects.current.set(`${nodeId}:${port}`, {
+      x1: x - 110,
+      y1: y - 22,
+      x2: x + 60,
+      y2: y + 22,
+    });
   }, []);
 
   const handleSelect = useCallback((id: string) => {
@@ -1710,10 +1713,9 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 55,
     backgroundColor: 'rgba(52,199,89,0.16)',
   },
-  // Drop-zone aura for input ports: a horizontal bar extending from the
-  // port into the node (covering the port row) and out to the left, so
-  // there's a generous target whether the wire comes from above, below,
-  // or straight across. portHit is 40x40, port centered at (20,20).
+  // Drop-zone aura for input ports: a horizontal bar matching the drop
+  // rect (110px left of the port, 60px into the node, 22px above/below),
+  // so the visual target and the hit zone coincide.
   portAuraIn: {
     right: -60,
     left: 110,
