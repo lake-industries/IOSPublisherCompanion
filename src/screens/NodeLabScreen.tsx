@@ -420,9 +420,51 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
     });
   });
 
+  const pinDropRef = useRef(onPinDrop);
+  pinDropRef.current = onPinDrop;
+
+  // Pin drag: same select/drag machine, but attach (or detach) on drop.
+  const pinPan = useRef(
+    Gesture.Pan()
+      .runOnJS(true)
+      .manualActivation(true)
+      .onTouchesDown(e => {
+        const t = e.allTouches[0];
+        touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0 };
+        if (!wireActiveRef.current) {
+          selectRef.current(nodeRef.current.id);
+        }
+      })
+      .onTouchesMove((e, manager) => {
+        if (wireActiveRef.current) return;
+        const t = e.allTouches[0];
+        if (t && Math.hypot(t.absoluteX - touchInfo.current.downX, t.absoluteY - touchInfo.current.downY) > 6) {
+          manager.activate();
+        }
+      })
+      .onStart(() => {
+        start.current = { ...pos.current };
+      })
+      .onUpdate(e => {
+        onMove(
+          nodeRef.current.id,
+          start.current.x + e.translationX / zoomRef.current,
+          start.current.y + e.translationY / zoomRef.current
+        );
+      })
+      .onEnd(() => {
+        moveEndRef.current();
+        pinDropRef.current(nodeRef.current.id);
+      })
+      .onFinalize(() => {
+        moveEndRef.current();
+        pinDropRef.current(nodeRef.current.id);
+      })
+  ).current;
+
   if (isPin) {
     return (
-      <GestureDetector gesture={composed}>
+      <GestureDetector gesture={pinPan}>
         <View
           style={[
             styles.pinDot,
@@ -430,7 +472,6 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
             selected && styles.pinDotSelected,
             node.attachedTo ? styles.pinDotAttached : null,
           ]}
-          onTouchEnd={() => onPinDrop(node.id)}
         >
           <Text style={styles.pinDotText}>
             {String(node.params?.assigns ?? '').replace(/^profile:/, '') || 'pin'}
