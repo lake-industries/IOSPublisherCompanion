@@ -914,6 +914,9 @@ export function evaluateGraph(
       case 'config':
         // App-level settings node; contributes no value.
         break;
+      case 'pin':
+        // Config pin; assigns to its attached node, contributes no value.
+        break;
       default: {
         const def = defForGraph(graph, node.kind);
         if (def?.expression) {
