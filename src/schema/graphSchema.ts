@@ -15,7 +15,7 @@
  * - ipc-graph@1 documents are accepted and migrated in memory on parse.
  */
 
-export type NodeFamily = 'source' | 'transform' | 'state' | 'sink' | 'config' | 'custom';
+export type NodeFamily = 'source' | 'transform' | 'state' | 'sink' | 'config' | 'custom' | 'pin';
 
 export interface PortDef {
   id: string;
@@ -294,6 +294,19 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// appends value changes to a debug trace',
   },
+  pin: {
+    kind: 'pin',
+    title: 'Pin',
+    family: 'pin',
+    inputs: [],
+    outputs: [],
+    // What this pin assigns: "profile:<name>", later "theme:...", "tab:...".
+    // Attached via attachedTo (drop near a node), not via wires.
+    params: [
+      { id: 'assigns', type: 'string', label: 'Assigns (e.g. profile:fast)', default: '' },
+    ],
+    swift: '// config pin; assigns to its attached node',
+  },
   output: {
     kind: 'output',
     title: 'Output',
@@ -366,6 +379,11 @@ export interface GraphNode {
   params?: Record<string, unknown>;
   /** Display label (used by output nodes) */
   label?: string;
+  /**
+   * Pin nodes only: the id of the node this pin is attached to. Pins carry
+   * config (profile, theme, tab, ...) that assigns to the target. Not a wire.
+   */
+  attachedTo?: string;
 }
 
 export interface GraphEdge {
@@ -470,6 +488,7 @@ export function parseGraphSchema(code: string): GraphParseResult {
       y: n.y,
       ...(params ? { params } : {}),
       ...(typeof n.label === 'string' ? { label: n.label } : {}),
+      ...(typeof n.attachedTo === 'string' ? { attachedTo: n.attachedTo } : {}),
     });
   });
 

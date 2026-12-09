@@ -127,6 +127,7 @@ interface NodeViewProps {
   onWireMove: (absX: number, absY: number) => void;
   onWireDrop: () => void;
   onRegisterInput: (nodeId: string, port: string, x: number, y: number) => void;
+  onPinDrop: (nodeId: string) => void;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
@@ -151,6 +152,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   onWireMove,
   onWireDrop,
   onRegisterInput,
+  onPinDrop,
   onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
@@ -407,6 +409,9 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   const params = def.params ?? [];
   const h = nodeHeight(node, def);
 
+  // Pins render as a small dot (not a full node card)
+  const isPin = node.kind === 'pin';
+
   // Register input port positions (canvas coords) for wire drop hit-testing
   useEffect(() => {
     inputs.forEach(port => {
@@ -414,6 +419,29 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       onRegisterInput(node.id, port.id, p.x, p.y);
     });
   });
+
+  if (isPin) {
+    return (
+      <GestureDetector gesture={composed}>
+        <View
+          style={[
+            styles.pinDot,
+            { left: node.x, top: node.y },
+            selected && styles.pinDotSelected,
+            node.attachedTo ? styles.pinDotAttached : null,
+          ]}
+          onTouchEnd={() => onPinDrop(node.id)}
+        >
+          <Text style={styles.pinDotText}>
+            {String(node.params?.assigns ?? '').replace(/^profile:/, '') || 'pin'}
+          </Text>
+          <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={10} style={styles.pinDelete}>
+            <Text style={styles.pinDeleteText}>✕</Text>
+          </TouchableOpacity>
+        </View>
+      </GestureDetector>
+    );
+  }
 
   return (
     <GestureDetector gesture={composed}>
@@ -880,6 +908,33 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // When a pin is moved, attach it to the nearest node within range.
+  const ATTACH_RANGE = 90;
+  const attachPin = useCallback((id: string) => {
+    setGraph(prev => {
+      const pin = prev.nodes.find(n => n.id === id);
+      if (!pin || pin.kind !== 'pin') return prev;
+      let bestId: string | null = null;
+      let bestDist = ATTACH_RANGE;
+      prev.nodes.forEach(n => {
+        if (n.id === id || n.kind === 'pin') return;
+        const d = Math.hypot(n.x - pin.x, n.y - pin.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = n.id;
+        }
+      });
+      const next = {
+        ...prev,
+        nodes: prev.nodes.map(n =>
+          n.id === id ? { ...n, attachedTo: bestId ?? undefined } : n
+        ),
+      };
+      commitRef.current(next);
+      return next;
+    });
+  }, []);
+
   const deleteNode = useCallback((id: string) => {
     setGraph(prev => {
       const next = {
@@ -1153,6 +1208,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onWireMove={handleWireMove}
               onWireDrop={handleWireDrop}
               onRegisterInput={registerInputPort}
+              onPinDrop={attachPin}
               onParamChange={setParam}
               zoom={zoom}
             />
@@ -1533,6 +1589,49 @@ const styles = StyleSheet.create({
     fontSize: 8,
     fontWeight: '700',
     color: '#666',
+  },
+  pinDot: {
+    position: 'absolute',
+    minWidth: 56,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#5856D6',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+    elevation: 3,
+  },
+  pinDotSelected: {
+    borderWidth: 2,
+    borderColor: '#007AFF',
+  },
+  pinDotAttached: {
+    backgroundColor: '#34C759',
+  },
+  pinDotText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  pinDelete: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#FF3B30',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pinDeleteText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '700',
   },
   canvasViewport: {
     flex: 1,

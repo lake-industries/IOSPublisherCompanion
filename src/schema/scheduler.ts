@@ -46,8 +46,19 @@ export function defaultMode(graph: GraphSchema): string {
   return String(config?.params?.defaultMode ?? 'event');
 }
 
-/** Which profile a node runs on (params.profile, else the default mode). */
+/** Which profile a node runs on: an attached profile pin, then
+ * params.profile, else the default mode. */
 export function nodeProfile(node: GraphNode, graph: GraphSchema): string {
+  const pin = graph.nodes.find(
+    n =>
+      n.kind === 'pin' &&
+      n.attachedTo === node.id &&
+      typeof n.params?.assigns === 'string' &&
+      String(n.params.assigns).startsWith('profile:')
+  );
+  if (pin) {
+    return String(pin.params!.assigns).slice('profile:'.length);
+  }
   const p = node.params?.profile;
   return typeof p === 'string' && p ? p : defaultMode(graph);
 }

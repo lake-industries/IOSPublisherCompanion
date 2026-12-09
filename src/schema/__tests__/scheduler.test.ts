@@ -49,6 +49,18 @@ describe('defaultMode / nodeProfile', () => {
   it('nodes with a profile use it', () => {
     expect(nodeProfile(graph.nodes[2], graph)).toBe('fast');
   });
+
+  it('an attached profile pin overrides params.profile', () => {
+    const withPin: GraphSchema = {
+      format: 'ipc-graph@2',
+      nodes: [
+        ...graph.nodes,
+        { id: 'pin1', kind: 'pin', x: 0, y: 0, params: { assigns: 'profile:slow' }, attachedTo: 'b' },
+      ],
+      edges: [],
+    };
+    expect(nodeProfile(graph.nodes[2], withPin)).toBe('slow');
+  });
 });
 
 describe('GraphScheduler', () => {
