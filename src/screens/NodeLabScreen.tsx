@@ -759,26 +759,31 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom on the UI thread, anchored to the pinch focal point. Clamps
-  // inlined (worklets cannot call component-scope functions).
+  // Pinch zoom on the UI thread, anchored to the pinch focal point. The
+  // canvas point under the focal point at pinch-start is glued to the
+  // (moving) focal point each frame, so zoom and pan track the fingers with
+  // no center drift. Clamps inlined (worklets cannot call component fns).
+  const pinchAnchorCX = useSharedValue(0);
+  const pinchAnchorCY = useSharedValue(0);
   const pinchGesture = useRef(
     Gesture.Pinch()
-      .onStart(() => {
+      .onStart(e => {
         'worklet';
         pinchStartSV.value = zoomSV.value;
+        // canvas coords under the pinch point at start
+        pinchAnchorCX.value = (e.focalX - offsetX.value) / zoomSV.value;
+        pinchAnchorCY.value = (e.focalY - offsetY.value) / zoomSV.value;
       })
       .onUpdate(e => {
         'worklet';
         const z0 = zoomSV.value;
         const z1 = Math.min(2, Math.max(0.4, pinchStartSV.value * e.scale));
         if (z1 !== z0) {
-          const k = 1 - z1 / z0;
-          const fx = e.focalX - CANVAS_W / 2 - offsetX.value;
-          const fy = e.focalY - CANVAS_H / 2 - offsetY.value;
-          offsetX.value = Math.min(400, Math.max(-CANVAS_W, offsetX.value + fx * k));
-          offsetY.value = Math.min(400, Math.max(-CANVAS_H, offsetY.value + fy * k));
           zoomSV.value = z1;
         }
+        // keep the anchored canvas point under the current focal point
+        offsetX.value = Math.min(400, Math.max(-CANVAS_W, e.focalX - pinchAnchorCX.value * zoomSV.value));
+        offsetY.value = Math.min(400, Math.max(-CANVAS_H, e.focalY - pinchAnchorCY.value * zoomSV.value));
       })
   ).current;
 
