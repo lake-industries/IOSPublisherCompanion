@@ -125,6 +125,7 @@ interface NodeViewProps {
   zoom: number;
   canvasPanGesture: any;
   wireActiveRef: React.MutableRefObject<boolean>;
+  nodeDraggingSV: any;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onSelect: (id: string) => void;
@@ -149,6 +150,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   zoom,
   canvasPanGesture,
   wireActiveRef,
+  nodeDraggingSV,
   onMove,
   onMoveEnd,
   onSelect,
@@ -193,7 +195,6 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
     Gesture.Pan()
       .runOnJS(true)
       .manualActivation(true)
-      .blocksExternalGesture(canvasPanGesture)
       .onTouchesDown(e => {
         const t = e.allTouches[0];
         touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0 };
@@ -208,6 +209,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       })
       .onStart(() => {
         start.current = { ...pos.current };
+        nodeDraggingSV.value = true;
         // Select when the drag actually begins (not on touch-down), so a
         // quick tap doesn't flash-select before the release decides
         if (!wireActiveRef.current) {
@@ -221,8 +223,14 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           start.current.y + e.translationY / zoomRef.current
         );
       })
-      .onEnd(() => moveEndRef.current())
-      .onFinalize(() => moveEndRef.current())
+      .onEnd(() => {
+        nodeDraggingSV.value = false;
+        moveEndRef.current();
+      })
+      .onFinalize(() => {
+        nodeDraggingSV.value = false;
+        moveEndRef.current();
+      })
   ).current;
 
   // Tap-to-select as a gesture that only succeeds on quick, still touches
@@ -294,7 +302,6 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           left: 20 * inv,
           right: 110 * inv,
         })
-        .blocksExternalGesture(canvasPanGesture)
         .onTouchesDown(e => {
           const t = e.allTouches[0];
           wireDownPos.current[p.id] = { x: t?.absoluteX ?? 0, y: t?.absoluteY ?? 0 };
@@ -706,6 +713,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const pinchStartSV = useSharedValue(1);
   const vpW = useSharedValue(360);
   const vpH = useSharedValue(600);
+  // True while a node is being dragged; the canvas pan yields to it
+  const nodeDraggingSV = useSharedValue(false);
 
   // graph mirror for callbacks that read the latest graph
   const graphRef = useRef(graph);
@@ -722,6 +731,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
       .onUpdate(e => {
         'worklet';
+        // Yield to an active node drag (can't block cross-thread)
+        if (nodeDraggingSV.value) return;
         offsetX.value = Math.min(400, Math.max(-CANVAS_W, panStartX.value + e.translationX));
         offsetY.value = Math.min(400, Math.max(-CANVAS_H, panStartY.value + e.translationY));
       })
@@ -1154,6 +1165,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               wireTarget={wireTarget}
               canvasPanGesture={canvasPanGesture}
               wireActiveRef={wireActiveRef}
+              nodeDraggingSV={nodeDraggingSV}
               onMove={moveNode}
               onMoveEnd={persistPositions}
               onSelect={handleSelect}
