@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -15,6 +15,7 @@ import {
   evaluateGraph,
   toNumber,
 } from '../schema/graphSchema';
+import { parseProfiles, defaultMode } from '../schema/scheduler';
 
 interface GraphRuntimeProps {
   schema: GraphSchema;
@@ -76,6 +77,39 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const layout = String(configNode?.params?.layout ?? 'stack');
   const appType = String(configNode?.params?.appType ?? 'app');
   const renderLoopOn = Boolean(configNode?.params?.renderLoop ?? false);
+
+  // Rate profiles: when the render loop is on and profiles are defined,
+  // drive each profile's pass on its own interval. Nodes without a profile
+  // run on the default (event) pass; cross-profile reads use held values.
+  const profiles = useMemo(() => parseProfiles(schema), [schema]);
+  const defaultMd = useMemo(() => defaultMode(schema), [schema]);
+  const heldRef = useRef(held);
+  heldRef.current = held;
+
+  useEffect(() => {
+    if (!renderLoopOn || profiles.length === 0) return;
+    const timers = profiles.map(profile => {
+      const intervalMs = Math.max(16, Math.round(1000 / profile.hz));
+      return setInterval(() => {
+        // Run the pass with current interaction state + held state; the
+        // evaluator's pure-held design makes re-runs idempotent.
+        const result = evaluateGraph(schema, {
+          pulses,
+          taps,
+          texts,
+          held: heldRef.current,
+        });
+        if (result.held) setHeld(prev => ({ ...prev, ...result.held }));
+      }, intervalMs);
+    });
+    return () => timers.forEach(clearInterval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renderLoopOn, profiles, schema]);
+
+  const activeProfileNames = profiles.map(p => p.name).join(', ');
+  const nodesOnProfiles = schema.nodes.filter(
+    n => n.params?.profile && typeof n.params.profile === 'string' && n.params.profile !== ''
+  ).length;
 
   const isControl = (n: GraphNode) =>
     n.kind === 'tap' || n.kind === 'button' || n.kind === 'textinput';
@@ -235,6 +269,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
             {layout} layout{renderLoopOn ? ' · render loop on' : ''} · {schema.nodes.length} nodes ·{' '}
             {schema.edges.length} wires
             {timing ? ` · ${timing.passMs}ms` : ''}
+            {profiles.length > 0 ? ` · profiles: ${activeProfileNames} (${nodesOnProfiles} assigned)` : ''}
           </Text>
         )}
       </View>

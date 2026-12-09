@@ -320,6 +320,10 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
       // interaction) or a named rate profile once the scheduler lands.
       // Per-node override: set params.profile on any node (scheduler reads it).
       { id: 'defaultMode', type: 'string', label: 'Default mode', default: 'event', section: 'execution' },
+      // Named rate profiles, e.g. "fast:30,slow:1" (name:hz, comma-separated).
+      // A node sets params.profile to a name to run on that pass; unassigned
+      // nodes use defaultMode. Cross-profile reads hand off held values.
+      { id: 'profiles', type: 'string', label: 'Profiles (name:hz,…)', default: '', section: 'execution' },
       // Reserved sections for later:
       //   execution: defaultMode + named rate profiles (fast/slow/background)
       //   ui: theme colors, typography scale, spacing, dark mode defaults
