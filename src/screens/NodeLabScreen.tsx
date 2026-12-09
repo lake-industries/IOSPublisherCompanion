@@ -21,7 +21,6 @@ import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withDecay,
-  runOnJS,
 } from 'react-native-reanimated';
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps } from '../types';
@@ -699,10 +698,17 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // JS-side mirrors so existing logic (hit-testing, clamp, tap coords)
   // keeps working against shared values.
   const offsetRef = useRef({ x: 0, y: 0 });
-  const syncZoomDisplay = (z: number) => setZoomDisplay(z);
-  const syncPanRef = () => {
-    offsetRef.current = { x: offsetX.value, y: offsetY.value };
-  };
+
+  // Poll the shared zoom value a few times a second for the % readout;
+  // cheap and avoids runOnJS-in-worklet (which crashed the gesture path).
+  useEffect(() => {
+    const t = setInterval(() => {
+      const z = zoomSV.value;
+      setZoomDisplay(prev => (Math.abs(prev - z) > 0.001 ? z : prev));
+    }, 150);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Pan/pinch anchors and viewport size as shared values so worklets never
   // read JS refs cross-thread (that cross-thread read was the pinch lag and
   // the centering jump).
@@ -738,6 +744,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         offsetY.value = clampYv(panStartY.value + e.translationY);
       })
       .onEnd(e => {
+        'worklet';
         offsetX.value = withDecay({
           velocity: e.velocityX,
           clamp: [-CANVAS_W, 400],
@@ -746,8 +753,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           velocity: e.velocityY,
           clamp: [-CANVAS_H, 400],
         });
-        // Mirror to JS refs for hit-testing once motion settles
-        runOnJS(syncPanRef)();
       })
   ).current;
 
@@ -788,7 +793,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           offsetX.value = clampXv(offsetX.value + (vx - CANVAS_W / 2 - offsetX.value) * k);
           offsetY.value = clampYv(offsetY.value + (vy - CANVAS_H / 2 - offsetY.value) * k);
           zoomSV.value = z1;
-          runOnJS(syncZoomDisplay)(z1);
         }
       })
   ).current;
