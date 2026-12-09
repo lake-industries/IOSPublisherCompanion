@@ -20,7 +20,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
-  useAnimatedReaction,
   withDecay,
   runOnJS,
 } from 'react-native-reanimated';
@@ -125,7 +124,6 @@ interface NodeViewProps {
   zoom: number;
   canvasPanGesture: any;
   wireActiveRef: React.MutableRefObject<boolean>;
-  nodeDraggingSV: any;
   onMove: (id: string, x: number, y: number) => void;
   onMoveEnd: () => void;
   onSelect: (id: string) => void;
@@ -150,7 +148,6 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   zoom,
   canvasPanGesture,
   wireActiveRef,
-  nodeDraggingSV,
   onMove,
   onMoveEnd,
   onSelect,
@@ -186,35 +183,53 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
 
-  // Node gesture: select on touch-down, drag as soon as the finger moves.
-  // No prior selection or hold needed; the wire pan takes priority via
-  // wireActiveRef and blocksExternalGesture.
-  const touchInfo = useRef<{ downX: number; downY: number }>({ downX: 0, downY: 0 });
+  // Unified node gesture: one manually-activated pan acts as the state
+  // machine for tap / hold-select / drag / hold-then-drag:
+  //  - quick touch-release: tap to select
+  //  - hold 600ms: selects, then the SAME touch can drag without lifting
+  //  - touch-move while already selected: drags immediately
+  //  - touch-move while unselected: does nothing (canvas pan proceeds)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchInfo = useRef<{ downX: number; downY: number; manager: any | null }>({
+    downX: 0,
+    downY: 0,
+    manager: null,
+  });
 
   const nodePan = useRef(
     Gesture.Pan()
       .runOnJS(true)
       .manualActivation(true)
+      .blocksExternalGesture(canvasPanGesture)
       .onTouchesDown(e => {
         const t = e.allTouches[0];
-        touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0 };
+        touchInfo.current = { downX: t?.absoluteX ?? 0, downY: t?.absoluteY ?? 0, manager: null };
+        if (holdTimer.current) clearTimeout(holdTimer.current);
+        holdTimer.current = setTimeout(() => {
+          selectRef.current(nodeRef.current.id);
+          // Selected: activate the pan so this same touch becomes a drag
+          touchInfo.current.manager?.activate();
+        }, 600);
       })
       .onTouchesMove((e, manager) => {
+        touchInfo.current.manager = manager;
         // Never drag the node while a wire is being drawn/armed
         if (wireActiveRef.current) return;
-        const t = e.allTouches[0];
-        if (t && Math.hypot(t.absoluteX - touchInfo.current.downX, t.absoluteY - touchInfo.current.downY) > 6) {
+        if (selectedRef.current) {
           manager.activate();
+          return;
+        }
+        const t = e.allTouches[0];
+        if (t && Math.hypot(t.absoluteX - touchInfo.current.downX, t.absoluteY - touchInfo.current.downY) > 8) {
+          // Moving while unselected: not ours; cancel the hold timer
+          if (holdTimer.current) {
+            clearTimeout(holdTimer.current);
+            holdTimer.current = null;
+          }
         }
       })
       .onStart(() => {
         start.current = { ...pos.current };
-        nodeDraggingSV.value = true;
-        // Select when the drag actually begins (not on touch-down), so a
-        // quick tap doesn't flash-select before the release decides
-        if (!wireActiveRef.current) {
-          selectRef.current(nodeRef.current.id);
-        }
       })
       .onUpdate(e => {
         onMove(
@@ -223,12 +238,12 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           start.current.y + e.translationY / zoomRef.current
         );
       })
-      .onEnd(() => {
-        nodeDraggingSV.value = false;
-        moveEndRef.current();
-      })
+      .onEnd(() => moveEndRef.current())
       .onFinalize(() => {
-        nodeDraggingSV.value = false;
+        if (holdTimer.current) {
+          clearTimeout(holdTimer.current);
+          holdTimer.current = null;
+        }
         moveEndRef.current();
       })
   ).current;
@@ -302,6 +317,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           left: 20 * inv,
           right: 110 * inv,
         })
+        .blocksExternalGesture(canvasPanGesture)
         .onTouchesDown(e => {
           const t = e.allTouches[0];
           wireDownPos.current[p.id] = { x: t?.absoluteX ?? 0, y: t?.absoluteY ?? 0 };
@@ -313,16 +329,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           wireManagers.current[p.id] = manager;
           const d = wireDownPos.current[p.id];
           const t = e.allTouches[0];
-          if (!d || !t) return;
-          const dx = t.absoluteX - d.x;
-          const dy = t.absoluteY - d.y;
-          if (Math.hypot(dx, dy) < 6) return;
-          // Direction decides intent. Dragging left-and-away (|dx| dominant,
-          // dx<0) means "move the node" - fail so the node pan takes it.
-          // Anything else (rightward, or mostly vertical) starts a wire.
-          if (dx < -6 && Math.abs(dx) > Math.abs(dy)) {
-            manager.fail();
-          } else {
+          if (d && t && Math.hypot(t.absoluteX - d.x, t.absoluteY - d.y) > 6) {
             wireActivated.current[p.id] = true;
             manager.activate();
           }
@@ -391,7 +398,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         .hitSlop({
           top: 22 * inv,
           bottom: 22 * inv,
-          left: 110 * inv,
+          left: 80 * inv,
           right: 60 * inv,
         })
         .onEnd((_e, success) => {
@@ -690,22 +697,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const zoomRef = useRef(1);
 
   // JS-side mirrors so existing logic (hit-testing, clamp, tap coords)
-  // keeps working against shared values. Synced via useAnimatedReaction
-  // (stable) rather than runOnJS of a per-render closure (crashes).
+  // keeps working against shared values.
   const offsetRef = useRef({ x: 0, y: 0 });
-  const syncZoomDisplay = useCallback((z: number) => setZoomDisplay(z), []);
-  useAnimatedReaction(
-    () => ({ x: offsetX.value, y: offsetY.value, z: zoomSV.value }),
-    cur => {
-      'worklet';
-      const changed = Math.abs(cur.z - zoomRef.current) > 0.001;
-      offsetRef.current = { x: cur.x, y: cur.y };
-      zoomRef.current = cur.z;
-      if (changed) {
-        runOnJS(syncZoomDisplay)(cur.z);
-      }
-    }
-  );
+  const syncZoomDisplay = (z: number) => setZoomDisplay(z);
+  const syncPanRef = () => {
+    offsetRef.current = { x: offsetX.value, y: offsetY.value };
+  };
   // Pan/pinch anchors and viewport size as shared values so worklets never
   // read JS refs cross-thread (that cross-thread read was the pinch lag and
   // the centering jump).
@@ -714,31 +711,33 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const pinchStartSV = useSharedValue(1);
   const vpW = useSharedValue(360);
   const vpH = useSharedValue(600);
-  // True while a node is being dragged; the canvas pan yields to it
-  const nodeDraggingSV = useSharedValue(false);
 
   // graph mirror for callbacks that read the latest graph
   const graphRef = useRef(graph);
   graphRef.current = graph;
 
+  // Worklet-friendly clamps (no JS refs inside worklets)
+  const clampXv = (x: number) => {
+    'worklet';
+    return Math.min(400, Math.max(-CANVAS_W, x));
+  };
+  const clampYv = (y: number) => {
+    'worklet';
+    return Math.min(400, Math.max(-CANVAS_H, y));
+  };
+
   // Canvas pan on the UI thread with flick momentum via withDecay.
-  // Clamps are inlined because worklets cannot call component-scope fns.
   const canvasPanGesture = useRef(
     Gesture.Pan()
       .onStart(() => {
-        'worklet';
         panStartX.value = offsetX.value;
         panStartY.value = offsetY.value;
       })
       .onUpdate(e => {
-        'worklet';
-        // Yield to an active node drag (can't block cross-thread)
-        if (nodeDraggingSV.value) return;
-        offsetX.value = Math.min(400, Math.max(-CANVAS_W, panStartX.value + e.translationX));
-        offsetY.value = Math.min(400, Math.max(-CANVAS_H, panStartY.value + e.translationY));
+        offsetX.value = clampXv(panStartX.value + e.translationX);
+        offsetY.value = clampYv(panStartY.value + e.translationY);
       })
       .onEnd(e => {
-        'worklet';
         offsetX.value = withDecay({
           velocity: e.velocityX,
           clamp: [-CANVAS_W, 400],
@@ -747,6 +746,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           velocity: e.velocityY,
           clamp: [-CANVAS_H, 400],
         });
+        // Mirror to JS refs for hit-testing once motion settles
+        runOnJS(syncPanRef)();
       })
   ).current;
 
@@ -762,10 +763,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           const off = offsetRef.current;
           const canvasX = CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z;
           const canvasY = CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z;
-          // Defer the add out of the running gesture event - committing
-          // (setGraph -> remount detectors) synchronously inside the gesture
-          // handler crashes the RNGH emit path
-          queueMicrotask(() => addNodeAtRef.current(kind, canvasX - NODE_W / 2, canvasY - 20));
+          addNodeAtRef.current(kind, canvasX - NODE_W / 2, canvasY - 20);
           setPlacingKind(null);
         } else {
           setSelectedNodeId(null);
@@ -774,37 +772,29 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom on the UI thread, anchored to the viewport center (the
-  // stable behavior from before focal-point tracking). Clamps inlined
-  // (worklets cannot call component-scope functions).
+  // Pinch zoom on the UI thread, anchored to the viewport center.
   const pinchGesture = useRef(
     Gesture.Pinch()
       .onStart(() => {
-        'worklet';
         pinchStartSV.value = zoomSV.value;
       })
       .onUpdate(e => {
-        'worklet';
         const z0 = zoomSV.value;
         const z1 = Math.min(2, Math.max(0.4, pinchStartSV.value * e.scale));
         if (z1 !== z0) {
           const k = 1 - z1 / z0;
           const vx = vpW.value / 2;
           const vy = vpH.value / 2;
-          offsetX.value = Math.min(400, Math.max(-CANVAS_W, offsetX.value + (vx - CANVAS_W / 2 - offsetX.value) * k));
-          offsetY.value = Math.min(400, Math.max(-CANVAS_H, offsetY.value + (vy - CANVAS_H / 2 - offsetY.value) * k));
+          offsetX.value = clampXv(offsetX.value + (vx - CANVAS_W / 2 - offsetX.value) * k);
+          offsetY.value = clampYv(offsetY.value + (vy - CANVAS_H / 2 - offsetY.value) * k);
           zoomSV.value = z1;
+          runOnJS(syncZoomDisplay)(z1);
         }
       })
   ).current;
 
-  // Pan and pinch run simultaneously (both UI-thread) so you can switch
-  // between them without lifting fingers; tap stays in Race with them.
   const canvasGestures = useRef(
-    Gesture.Race(
-      canvasTapGesture,
-      Gesture.Simultaneous(canvasPanGesture, pinchGesture)
-    )
+    Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
 
   // Animated transform on the UI thread - reads shared values directly
@@ -974,9 +964,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [wireTarget, setWireTarget] = useState<{ nodeId: string; port: string } | null>(null);
   const wireTargetRef = useRef(wireTarget);
   wireTargetRef.current = wireTarget;
-  // Registry of input port drop rectangles (canvas coords), matched to the
-  // aura bars: 110px left of the port, 60px into the node, 22px above/below.
-  const inputPortRects = useRef(new Map<string, { x1: number; y1: number; x2: number; y2: number }>());
+  // Registry of input port positions in canvas coords for hit-testing
+  const inputPortPositions = useRef(new Map<string, { x: number; y: number }>());
 
   const handleWireStart = useCallback((nodeId: string, port: string) => {
     wireDrag.current = { nodeId, port };
@@ -990,11 +979,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const handleWireMove = useCallback((canvasX: number, canvasY: number) => {
     if (!wireDrag.current) return;
     let found: { nodeId: string; port: string } | null = null;
-    inputPortRects.current.forEach((rect, key) => {
-      if (
-        canvasX >= rect.x1 && canvasX <= rect.x2 &&
-        canvasY >= rect.y1 && canvasY <= rect.y2
-      ) {
+    inputPortPositions.current.forEach((pos, key) => {
+      const dist = Math.hypot(pos.x - canvasX, pos.y - canvasY);
+      if (dist < 60) {
         const [nodeId, port] = key.split(':');
         found = { nodeId, port };
       }
@@ -1015,12 +1002,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   }, []);
 
   const registerInputPort = useCallback((nodeId: string, port: string, x: number, y: number) => {
-    inputPortRects.current.set(`${nodeId}:${port}`, {
-      x1: x - 110,
-      y1: y - 22,
-      x2: x + 60,
-      y2: y + 22,
-    });
+    inputPortPositions.current.set(`${nodeId}:${port}`, { x, y });
   }, []);
 
   const handleSelect = useCallback((id: string) => {
@@ -1166,7 +1148,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               wireTarget={wireTarget}
               canvasPanGesture={canvasPanGesture}
               wireActiveRef={wireActiveRef}
-              nodeDraggingSV={nodeDraggingSV}
               onMove={moveNode}
               onMoveEnd={persistPositions}
               onSelect={handleSelect}
@@ -1739,12 +1720,13 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 55,
     backgroundColor: 'rgba(52,199,89,0.16)',
   },
-  // Drop-zone aura for input ports: a horizontal bar matching the drop
-  // rect (110px left of the port, 60px into the node, 22px above/below),
-  // so the visual target and the hit zone coincide.
+  // Drop-zone aura for input ports: a horizontal bar extending from the
+  // port into the node (covering the port row) and out to the left, so
+  // there's a generous target whether the wire comes from above, below,
+  // or straight across. portHit is 40x40, port centered at (20,20).
   portAuraIn: {
     right: -60,
-    left: 110,
+    left: 20,
     width: undefined,
     height: 44,
     top: -2,
