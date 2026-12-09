@@ -306,7 +306,16 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           wireManagers.current[p.id] = manager;
           const d = wireDownPos.current[p.id];
           const t = e.allTouches[0];
-          if (d && t && Math.hypot(t.absoluteX - d.x, t.absoluteY - d.y) > 6) {
+          if (!d || !t) return;
+          const dx = t.absoluteX - d.x;
+          const dy = t.absoluteY - d.y;
+          if (Math.hypot(dx, dy) < 6) return;
+          // Direction decides intent. Dragging left-and-away (|dx| dominant,
+          // dx<0) means "move the node" - fail so the node pan takes it.
+          // Anything else (rightward, or mostly vertical) starts a wire.
+          if (dx < -6 && Math.abs(dx) > Math.abs(dy)) {
+            manager.fail();
+          } else {
             wireActivated.current[p.id] = true;
             manager.activate();
           }
