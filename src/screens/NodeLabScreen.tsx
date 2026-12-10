@@ -928,7 +928,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const canvasGestures = useRef(
     Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
-  // Keep the canvas gestures enabled/disabled in step with lasso mode
+  // In lasso mode the canvas gestures disable; the lasso layer (on top)
+  // owns the drag.
   canvasPanGesture.enabled(!lassoMode);
   pinchGesture.enabled(!lassoMode);
   canvasTapGesture.enabled(!lassoMode);
@@ -1460,25 +1461,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             };
           }}
         >
-          {/* Lasso drawing layer: active in lasso mode, draws the freehand
-              path and circle-selects nodes on release */}
-          {lassoMode && (
-            <GestureDetector gesture={lassoGesture}>
-              <View style={styles.lassoLayer} pointerEvents="auto" />
-            </GestureDetector>
-          )}
-          {/* Lasso trail (drawn as dots along the path) */}
-          {lassoPath.length > 1 &&
-            lassoPath.filter((_, i) => i % 3 === 0).map((p, i) => (
-              <View
-                key={i}
-                pointerEvents="none"
-                style={[
-                  styles.lassoDot,
-                  { left: p.x - 2, top: p.y - 2 },
-                ]}
-              />
-            ))}
           <View
             style={[
               styles.canvas,
@@ -1534,6 +1516,25 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             />
           ))}
           </View>
+          {/* Lasso drawing layer: rendered after the canvas content so it
+              receives touches above nodes/wires when in lasso mode */}
+          {lassoMode && (
+            <GestureDetector gesture={lassoGesture}>
+              <View style={styles.lassoLayer} pointerEvents="auto" />
+            </GestureDetector>
+          )}
+          {/* Lasso trail (drawn as dots along the path) */}
+          {lassoPath.length > 1 &&
+            lassoPath.filter((_, i) => i % 3 === 0).map((p, i) => (
+              <View
+                key={i}
+                pointerEvents="none"
+                style={[
+                  styles.lassoDot,
+                  { left: p.x - 2, top: p.y - 2 },
+                ]}
+              />
+            ))}
         </View>
       </GestureDetector>
 
