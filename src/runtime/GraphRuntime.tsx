@@ -167,16 +167,24 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   }, [schema]);
 
   // Osc -> Audio Out: drive a real tone for each osc that is On and wired to
-  // an audio-out node. Lazily creates one AudioContext + osc per osc node.
+  // an audio-out node. Keyed on the osc-relevant slice (params, wiring, on-
+  // state), NOT the whole schema, so edits elsewhere don't refire it.
+  const oscKey = useMemo(
+    () =>
+      JSON.stringify({
+        osc: oscNodes.map(n => [n.id, n.params?.freq, n.params?.wave, n.params?.on]),
+        wiring: schema.edges.filter(e => audioOutNodes.some(o => o.id === e.to)).map(e => [e.from, e.to]),
+        on: oscOn,
+      }),
+    [oscNodes, schema.edges, audioOutNodes, oscOn]
+  );
   useEffect(() => {
     if (audioOutNodes.length === 0) return;
-    // Which osc nodes are wired to an audio-out
     const wiredOscIds = new Set(
       schema.edges.filter(e => audioOutNodes.some(o => o.id === e.to)).map(e => e.from)
     );
     const activeOsc = oscNodes.filter(n => wiredOscIds.has(n.id) && (oscOn[n.id] ?? Boolean(n.params?.on)));
     if (activeOsc.length === 0) {
-      // stop all
       Object.values(oscRefs.current).forEach((o: any) => { try { o.stop(); } catch {} });
       oscRefs.current = {};
       return;
@@ -203,7 +211,6 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         existing.frequency.value = freq;
       }
     });
-    // stop osc nodes no longer active
     Object.keys(oscRefs.current).forEach(id => {
       if (!activeOsc.some(n => n.id === id)) {
         try { oscRefs.current[id].stop(); } catch {}
@@ -211,7 +218,19 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schema, oscOn, audioOutNodes.length, oscNodes.length]);
+  }, [oscKey]);
+
+  // Stop all oscillators when the runtime unmounts
+  useEffect(() => {
+    return () => {
+      Object.values(oscRefs.current).forEach((o: any) => { try { o.stop(); } catch {} });
+      oscRefs.current = {};
+      if (audioCtxRef.current) {
+        try { audioCtxRef.current.close?.(); } catch {}
+        audioCtxRef.current = null;
+      }
+    };
+  }, []);
 
   const isControl = (n: GraphNode) =>
     n.kind === 'tap' || n.kind === 'button' || n.kind === 'textinput';
