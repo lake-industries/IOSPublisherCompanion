@@ -928,11 +928,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const canvasGestures = useRef(
     Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
-  // In lasso mode the canvas gestures disable; the lasso layer (on top)
-  // owns the drag.
-  canvasPanGesture.enabled(!lassoMode);
-  pinchGesture.enabled(!lassoMode);
-  canvasTapGesture.enabled(!lassoMode);
 
   // Evaluation doesn't depend on node positions, so key it off a
   // positions-free document digest — drags no longer re-run the evaluator.
@@ -1451,7 +1446,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         </Text>
       )}
 
-      <GestureDetector gesture={canvasGestures}>
+      <GestureDetector gesture={lassoMode ? lassoGesture : canvasGestures}>
         <View
           style={styles.canvasViewport}
           onLayout={e => {
@@ -1516,13 +1511,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             />
           ))}
           </View>
-          {/* Lasso drawing layer: rendered after the canvas content so it
-              receives touches above nodes/wires when in lasso mode */}
-          {lassoMode && (
-            <GestureDetector gesture={lassoGesture}>
-              <View style={styles.lassoLayer} pointerEvents="auto" />
-            </GestureDetector>
-          )}
           {/* Lasso trail (drawn as dots along the path) */}
           {lassoPath.length > 1 &&
             lassoPath.filter((_, i) => i % 3 === 0).map((p, i) => (
