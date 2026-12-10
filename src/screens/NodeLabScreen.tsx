@@ -142,6 +142,7 @@ interface NodeViewProps {
   onWireDrop: () => void;
   onRegisterInput: (nodeId: string, port: string, x: number, y: number) => void;
   onPinReassign: (nodeId: string) => void;
+  onToggleCollapse: (nodeId: string) => void;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
@@ -167,6 +168,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   onWireDrop,
   onRegisterInput,
   onPinReassign,
+  onToggleCollapse,
   onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
@@ -422,6 +424,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
 
   const params = def.params ?? [];
   const h = nodeHeight(node, def);
+  const isCollapsed = node.collapsed === true;
 
   // Pins render as a small dot (not a full node card)
   const isPin = node.kind === 'pin';
@@ -514,6 +517,27 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
     );
   }
 
+  // Collapsed nodes render as a gray dot; attached pins stay visible and
+  // follow (pins are separate nodes, so they're unaffected). Tap to expand.
+  if (isCollapsed && !isPin) {
+    return (
+      <GestureDetector gesture={composed}>
+        <View
+          style={[styles.collapsedDot, { left: node.x, top: node.y }, selected && styles.pinDotSelected]}
+        >
+          <TouchableOpacity
+            style={styles.collapsedDotInner}
+            onPress={() => onToggleCollapse(node.id)}
+          >
+            <Text style={styles.collapsedDotText} numberOfLines={1}>
+              {(node.label ?? def.title).slice(0, 2)}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </GestureDetector>
+    );
+  }
+
   return (
     <GestureDetector gesture={composed}>
       <View
@@ -524,6 +548,9 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         ]}
       >
       <View style={styles.nodeHeader}>
+        <TouchableOpacity onPress={() => onToggleCollapse(node.id)} hitSlop={6}>
+          <Text style={styles.nodeCollapse}>–</Text>
+        </TouchableOpacity>
         <Text style={styles.nodeTitle} numberOfLines={1}>
           {node.label ?? def.title}
         </Text>
@@ -1222,6 +1249,17 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     });
   }, []);
 
+  const toggleCollapse = useCallback((id: string) => {
+    setGraph(prev => {
+      const next = {
+        ...prev,
+        nodes: prev.nodes.map(n => (n.id === id ? { ...n, collapsed: !n.collapsed } : n)),
+      };
+      commitRef.current(next);
+      return next;
+    });
+  }, []);
+
   return (
     <KeyboardAvoidingView
       style={styles.editorContainer}
@@ -1341,6 +1379,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onWireDrop={handleWireDrop}
               onRegisterInput={registerInputPort}
               onPinReassign={reassignOrDeletePin}
+              onToggleCollapse={toggleCollapse}
               onParamChange={setParam}
               zoom={zoom}
             />
@@ -1803,6 +1842,36 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 9,
     fontWeight: '700',
+  },
+  collapsedDot: {
+    position: 'absolute',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#8E8E93',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+    elevation: 3,
+  },
+  collapsedDotInner: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  collapsedDotText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  nodeCollapse: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#999',
+    paddingHorizontal: 6,
   },
   pinMenuAnchor: {
     position: 'absolute',

@@ -379,6 +379,8 @@ export interface GraphNode {
   params?: Record<string, unknown>;
   /** Display label (used by output nodes) */
   label?: string;
+  /** Collapsed nodes render as a dot; attached pins stay visible and follow. */
+  collapsed?: boolean;
   /**
    * Pin nodes only: the id of the node this pin is attached to. Pins carry
    * config (profile, theme, tab, ...) that assigns to the target. Not a wire.
@@ -488,6 +490,7 @@ export function parseGraphSchema(code: string): GraphParseResult {
       y: n.y,
       ...(params ? { params } : {}),
       ...(typeof n.label === 'string' ? { label: n.label } : {}),
+      ...(typeof n.collapsed === 'boolean' ? { collapsed: n.collapsed } : {}),
       ...(typeof n.attachedTo === 'string' ? { attachedTo: n.attachedTo } : {}),
     });
   });
