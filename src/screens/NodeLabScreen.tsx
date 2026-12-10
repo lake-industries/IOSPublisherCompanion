@@ -38,13 +38,16 @@ const CANVAS_W = 2400;
 const CANVAS_H = 1600;
 const NODE_W = 132;
 
-/** Pin colors by assignment category; dimmer when unattached. */
-function pinColorFor(category: string, attached: boolean): string {
-  const base =
-    category === 'tab' ? '#FF9500'
-    : category === 'profile' ? '#5856D6'
-    : category === 'theme' ? '#34C759'
-    : '#8E8E93';
+/** Pin colors by assignment identity (each distinct profile/tab/etc gets a
+ * stable color); dimmer when unattached. Anchor position (not color) carries
+ * the category. */
+function pinColorFor(assigns: string, attached: boolean): string {
+  const palette = ['#5856D6', '#FF9500', '#34C759', '#FF3B30', '#007AFF', '#AF52DE', '#00C7BE', '#FFCC00'];
+  let hash = 0;
+  for (let i = 0; i < assigns.length; i++) {
+    hash = (hash * 31 + assigns.charCodeAt(i)) | 0;
+  }
+  const base = assigns ? palette[Math.abs(hash) % palette.length] : '#8E8E93';
   return attached ? base : base + '99';
 }
 
@@ -485,7 +488,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   if (isPin) {
     const assigns = String(node.params?.assigns ?? '');
     const category = assigns.split(':')[0];
-    const color = pinColorFor(category, !!node.attachedTo);
+    const color = pinColorFor(assigns, !!node.attachedTo);
     return (
       <GestureDetector gesture={Gesture.Exclusive(pinPan, pinTap)}>
         <View
