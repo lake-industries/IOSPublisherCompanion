@@ -32,6 +32,7 @@ import {
   createStarterGraph,
   evaluateGraph,
 } from '../schema/graphSchema';
+import { availablePins } from '../schema/scheduler';
 import { uuid } from '../utils/uuid';
 
 const CANVAS_W = 2400;
@@ -140,7 +141,7 @@ interface NodeViewProps {
   onWireMove: (absX: number, absY: number) => void;
   onWireDrop: () => void;
   onRegisterInput: (nodeId: string, port: string, x: number, y: number) => void;
-  onPinDrop: (nodeId: string) => void;
+  onPinReassign: (nodeId: string) => void;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
@@ -165,7 +166,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   onWireMove,
   onWireDrop,
   onRegisterInput,
-  onPinDrop,
+  onPinReassign,
   onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
@@ -433,8 +434,8 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
     });
   });
 
-  const pinDropRef = useRef(onPinDrop);
-  pinDropRef.current = onPinDrop;
+  const reassignRef = useRef(onPinReassign);
+  reassignRef.current = onPinReassign;
 
   // Pin label: shown on tap (toggles), hidden by default so the dot is clean
   const [showPinLabel, setShowPinLabel] = useState(false);
@@ -477,11 +478,13 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
       })
       .onEnd(() => {
         moveEndRef.current();
-        pinDropRef.current(nodeRef.current.id);
+        // Pins are always attached; a drag-release reassigns (dropped on
+        // another node) or deletes (dropped away)
+        reassignRef.current(nodeRef.current.id);
       })
       .onFinalize(() => {
         moveEndRef.current();
-        pinDropRef.current(nodeRef.current.id);
+        reassignRef.current(nodeRef.current.id);
       })
   ).current;
 
@@ -925,8 +928,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   const defOf = (kind: string): NodeKindDef =>
     defForGraph(graph, kind) ?? FALLBACK_DEF(kind);
+  // Pins are not placeable from the toolbar - they come from the pin menu
   const allTypeDefs: NodeKindDef[] = [
-    ...Object.values(NODE_REGISTRY),
+    ...Object.values(NODE_REGISTRY).filter(d => d.kind !== 'pin'),
     ...(graph.customTypes ?? []),
   ];
 
@@ -999,39 +1003,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     if (assigns.startsWith('profile:')) return { dx: NODE_W / 2 - 13, dy: -30 }; // above top-center
     return { dx: -10, dy: -30 };                                                // above top-left (default)
   };
-  const attachPin = useCallback((id: string) => {
-    setGraph(prev => {
-      const pin = prev.nodes.find(n => n.id === id);
-      if (!pin || pin.kind !== 'pin') return prev;
-      let bestId: string | null = null;
-      let bestDist = ATTACH_RANGE;
-      let target: GraphNode | undefined;
-      prev.nodes.forEach(n => {
-        if (n.id === id || n.kind === 'pin') return;
-        const d = Math.hypot(n.x - pin.x, n.y - pin.y);
-        if (d < bestDist) {
-          bestDist = d;
-          bestId = n.id;
-          target = n;
-        }
-      });
-      const next = {
-        ...prev,
-        nodes: prev.nodes.map(n => {
-          if (n.id !== id) return n;
-          if (bestId && target) {
-            const { dx, dy } = pinDockOffset(String(pin.params?.assigns ?? ''));
-            // Dock at the category anchor on the target node
-            return { ...n, attachedTo: bestId, x: target.x + dx, y: target.y + dy };
-          }
-          return { ...n, attachedTo: undefined };
-        }),
-      };
-      commitRef.current(next);
-      return next;
-    });
-  }, []);
-
   const deleteNode = useCallback((id: string) => {
     setGraph(prev => {
       const next = {
@@ -1039,6 +1010,64 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         nodes: prev.nodes.filter(n => n.id !== id),
         edges: prev.edges.filter(e => e.from !== id && e.to !== id),
       };
+      commitRef.current(next);
+      return next;
+    });
+  }, []);
+
+  // --- Pin assignment (menu-driven, no free-floating pins) ---
+  const [pinMenuOpen, setPinMenuOpen] = useState(false);
+  const [armedPin, setArmedPin] = useState<string | null>(null); // assigns string
+  const armedPinRef = useRef(armedPin);
+  armedPinRef.current = armedPin;
+
+  // Spawn a pin attached to a node directly (tap-pin-then-node path)
+  const assignPinTo = useCallback((assigns: string, targetId: string) => {
+    setGraph(prev => {
+      const target = prev.nodes.find(n => n.id === targetId);
+      if (!target) return prev;
+      const { dx, dy } = pinDockOffset(assigns);
+      const pin: GraphNode = {
+        id: uuid().slice(0, 8),
+        kind: 'pin',
+        x: target.x + dx,
+        y: target.y + dy,
+        attachedTo: targetId,
+        params: { assigns },
+      };
+      const next = { ...prev, nodes: [...prev.nodes, pin] };
+      commitRef.current(next);
+      return next;
+    });
+    setArmedPin(null);
+  }, []);
+  const assignPinToRef = useRef(assignPinTo);
+  assignPinToRef.current = assignPinTo;
+
+  // Hold-drag a pin: free it, then drop away = delete, drop on another node = move (duplicate-then-remove = reassign)
+  const reassignOrDeletePin = useCallback((id: string) => {
+    setGraph(prev => {
+      const pin = prev.nodes.find(n => n.id === id);
+      if (!pin || pin.kind !== 'pin') return prev;
+      let bestId: string | null = null;
+      let bestDist = ATTACH_RANGE;
+      prev.nodes.forEach(n => {
+        if (n.id === id || n.kind === 'pin') return;
+        const d = Math.hypot(n.x - pin.x, n.y - pin.y);
+        if (d < bestDist) { bestDist = d; bestId = n.id; }
+      });
+      let nodes;
+      if (bestId && bestId !== pin.attachedTo) {
+        // dropped on a different node: reassign (move) this pin
+        const target = prev.nodes.find(n => n.id === bestId)!;
+        const { dx, dy } = pinDockOffset(String(pin.params?.assigns ?? ''));
+        nodes = prev.nodes.map(n => n.id === id ? { ...n, attachedTo: bestId!, x: target.x + dx, y: target.y + dy } : n);
+      } else if (bestId === pin.attachedTo) {
+        nodes = prev.nodes; // still on same node: keep
+      } else {
+        nodes = prev.nodes.filter(n => n.id !== id); // dropped away: delete
+      }
+      const next = { ...prev, nodes };
       commitRef.current(next);
       return next;
     });
@@ -1151,6 +1180,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     // Never (de)select mid-wire: a selection change resizes/shifts the node
     // and yanks the wire's anchor
     if (wireActiveRef.current) return;
+    // If a pin is armed (chosen in the menu), tapping a node assigns it there
+    const armed = armedPinRef.current;
+    if (armed) {
+      assignPinToRef.current(armed, id);
+      return;
+    }
     Keyboard.dismiss();
     setSelectedNodeId(id);
   }, []);
@@ -1305,7 +1340,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onWireMove={handleWireMove}
               onWireDrop={handleWireDrop}
               onRegisterInput={registerInputPort}
-              onPinDrop={attachPin}
+              onPinReassign={reassignOrDeletePin}
               onParamChange={setParam}
               zoom={zoom}
             />
@@ -1318,6 +1353,49 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       <TouchableOpacity style={styles.zoomControls} onPress={() => setZoom(1)}>
         <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
       </TouchableOpacity>
+
+      {/* Pin palette: a side menu of color-coded pin dots. Tap a pin to arm
+          it, then tap a node to assign. No free-floating pins. */}
+      <View style={styles.pinMenuAnchor}>
+        <TouchableOpacity
+          style={styles.pinMenuToggle}
+          onPress={() => setPinMenuOpen(o => !o)}
+        >
+          <Text style={styles.pinMenuToggleText}>{pinMenuOpen ? '×' : '●'}</Text>
+        </TouchableOpacity>
+        {pinMenuOpen && (
+          <View style={styles.pinMenu}>
+            {availablePins(graph).length === 0 ? (
+              <Text style={styles.pinMenuEmpty}>
+                No profiles or tabs yet. Add profiles in App Config, or tab nodes.
+              </Text>
+            ) : (
+              availablePins(graph).map(p => (
+                <TouchableOpacity
+                  key={p.assigns}
+                  style={styles.pinMenuRow}
+                  onPress={() => {
+                    setArmedPin(armedPin === p.assigns ? null : p.assigns);
+                  }}
+                >
+                  <View
+                    style={[
+                      styles.pinMenuDot,
+                      { backgroundColor: pinColorFor(p.assigns, true) },
+                      armedPin === p.assigns && styles.pinMenuDotArmed,
+                    ]}
+                  />
+                  <Text style={styles.pinMenuLabel}>{p.name}</Text>
+                  <Text style={styles.pinMenuCat}>{p.category}</Text>
+                </TouchableOpacity>
+              ))
+            )}
+            {armedPin && (
+              <Text style={styles.pinMenuHint}>Tap a node to assign "{armedPin.split(':')[1]}"</Text>
+            )}
+          </View>
+        )}
+      </View>
 
       {/* Edit chip: selecting a node doesn't open the inspector (screen
           space); this chip does. Tap empty canvas to deselect entirely. */}
@@ -1725,6 +1803,74 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 9,
     fontWeight: '700',
+  },
+  pinMenuAnchor: {
+    position: 'absolute',
+    right: 12,
+    top: 46,
+    zIndex: 20,
+    alignItems: 'flex-end',
+  },
+  pinMenuToggle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  pinMenuToggleText: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  pinMenu: {
+    marginTop: 8,
+    backgroundColor: 'rgba(255,255,255,0.97)',
+    borderRadius: 10,
+    padding: 8,
+    minWidth: 180,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+  pinMenuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  pinMenuDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    marginRight: 8,
+  },
+  pinMenuDotArmed: {
+    borderWidth: 2,
+    borderColor: '#007AFF',
+  },
+  pinMenuLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#000',
+    flex: 1,
+  },
+  pinMenuCat: {
+    fontSize: 10,
+    color: '#999',
+  },
+  pinMenuEmpty: {
+    fontSize: 12,
+    color: '#999',
+    paddingVertical: 6,
+  },
+  pinMenuHint: {
+    fontSize: 11,
+    color: '#007AFF',
+    marginTop: 6,
+    fontStyle: 'italic',
   },
   canvasViewport: {
     flex: 1,
