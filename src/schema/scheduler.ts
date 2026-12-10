@@ -84,29 +84,6 @@ export function nodeProfile(node: GraphNode, graph: GraphSchema): string {
   return typeof p === 'string' && p ? p : defaultMode(graph);
 }
 
-/** Pins are assignment-only: they spawn from the side menu (tap a pin then
- * tap a node, or drag a pin onto a node), attach via attachedTo, and are
- * removed/reassigned by hold-drag. No free-floating pins, no delete chip. */
-
-/** Available pin assignments, derived from config profiles + any pins/tabs
- * already in the graph. Each entry is a full "category:name" assigns string. */
-export function availablePins(graph: GraphSchema): { assigns: string; category: string; name: string }[] {
-  const out: { assigns: string; category: string; name: string }[] = [];
-  const seen = new Set<string>();
-  // Profiles from the config node's profiles param
-  parseProfiles(graph).forEach(p => {
-    const a = `profile:${p.name}`;
-    if (!seen.has(a)) { seen.add(a); out.push({ assigns: a, category: 'profile', name: p.name }); }
-  });
-  // Tab nodes (kind 'tab') become tab:<label-or-id>
-  graph.nodes.filter(n => n.kind === 'tab').forEach(n => {
-    const name = String(n.label ?? n.id);
-    const a = `tab:${name}`;
-    if (!seen.has(a)) { seen.add(a); out.push({ assigns: a, category: 'tab', name }); }
-  });
-  return out;
-}
-
 /**
  * The scheduler holds per-region held state and runs the graph. For the
  * current single-region reality this is a thin wrapper; the multi-rate path
