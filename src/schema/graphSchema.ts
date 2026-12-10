@@ -219,12 +219,15 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     title: 'Audio In',
     family: 'source',
     inputs: [],
-    outputs: [{ id: 'level', label: 'Level', data: 'series' }],
+    outputs: [
+      { id: 'latest', label: 'Latest' },
+      { id: 'level', label: 'Level (series)', data: 'series' },
+    ],
     params: [
       { id: 'x', type: 'number', label: 'Screen X', default: 0 },
       { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
     ],
-    swift: '// AVAudioEngine input tap; emits amplitude series',
+    swift: '// AVAudioEngine input tap; emits amplitude',
   },
   label: {
     kind: 'label',
@@ -934,9 +937,13 @@ export function evaluateGraph(
       case 'pin':
         // Config pin; assigns to its attached node, contributes no value.
         break;
-      case 'audioin':
-        result = runtime?.audio?.[nodeId] ?? [];
+      case 'audioin': {
+        const series = runtime?.audio?.[nodeId] ?? [];
+        result = outPort === 'latest'
+          ? (series.length > 0 ? series[series.length - 1] : 0)
+          : series;
         break;
+      }
       default: {
         const def = defForGraph(graph, node.kind);
         if (def?.expression) {

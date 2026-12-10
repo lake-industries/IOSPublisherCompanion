@@ -58,18 +58,26 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     }
   }, [nextHeld, held]);
 
-  // Log sinks: append an entry whenever a log node's value changes.
+  // Log sinks: append on value change, throttled so fast series (e.g. audio)
+  // don't flood the update loop.
+  const logLastAt = useRef<Record<string, number>>({});
   useEffect(() => {
     const logNodes = schema.nodes.filter(n => n.kind === 'log');
     if (logNodes.length === 0) return;
+    const now = Date.now();
     setLogs(prev => {
       let changed = false;
       const next = { ...prev };
       logNodes.forEach(n => {
         const v = values[n.id] ?? 0;
         const list = next[n.id] ?? [];
-        if (list.length === 0 || list[list.length - 1].value !== v) {
-          next[n.id] = [...list, { value: v, at: Date.now() }].slice(-50);
+        const lastAt = logLastAt.current[n.id] ?? 0;
+        if (
+          (list.length === 0 || list[list.length - 1].value !== v) &&
+          now - lastAt >= 100 // throttle to ~10 entries/sec
+        ) {
+          logLastAt.current[n.id] = now;
+          next[n.id] = [...list, { value: v, at: now }].slice(-50);
           changed = true;
         }
       });
