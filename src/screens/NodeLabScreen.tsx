@@ -17,12 +17,6 @@ import {
   GestureHandlerRootView,
 } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withDecay,
-  cancelAnimation,
-} from 'react-native-reanimated';
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps } from '../types';
 import {
@@ -812,32 +806,19 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const placingKindRef = useRef<string | null>(null);
   placingKindRef.current = placingKind;
 
-  // Canvas pan/zoom: JS-thread gestures write reanimated shared values; the
-  // transform reads them via useAnimatedStyle. No setState per frame (that
-  // was the chop), and no worklet->JS callbacks (that was the crash).
-  const offsetX = useSharedValue(0);
-  const offsetY = useSharedValue(0);
-  const zoomSV = useSharedValue(1);
-  const [zoomDisplay, setZoomDisplay] = useState(1);
+  // Canvas pan/zoom: plain React state (stable baseline). Slight chop is
+  // acceptable; the reanimated UI-thread version is parked.
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
 
   const zoomRef = useRef(1);
+  zoomRef.current = zoom;
   const offsetRef = useRef({ x: 0, y: 0 });
+  offsetRef.current = offset;
   const panStart = useRef({ x: 0, y: 0 });
   const pinchStart = useRef(1);
+  const momentum = useRef<number | null>(null);
   const viewportSize = useRef({ w: 360, h: 600 });
-
-  // Poll shared values into JS refs (hit-testing, tap coords) and the %
-  // readout, on a slow interval. No worklet->JS calls.
-  useEffect(() => {
-    const t = setInterval(() => {
-      offsetRef.current = { x: offsetX.value, y: offsetY.value };
-      const z = zoomSV.value;
-      zoomRef.current = z;
-      setZoomDisplay(prev => (Math.abs(prev - z) > 0.001 ? z : prev));
-    }, 100);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const graphRef = useRef(graph);
   graphRef.current = graph;
@@ -845,19 +826,32 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const clampX = (x: number) => Math.min(400, Math.max(-CANVAS_W, x));
   const clampY = (y: number) => Math.min(400, Math.max(-CANVAS_H, y));
 
-  // Stop any in-flight decay animation before a new pan.
   const stopMomentum = () => {
-    cancelAnimation(offsetX);
-    cancelAnimation(offsetY);
+    if (momentum.current != null) {
+      cancelAnimationFrame(momentum.current);
+      momentum.current = null;
+    }
   };
 
   const startMomentum = (vx: number, vy: number) => {
-    offsetX.value = withDecay({ velocity: vx, clamp: [-CANVAS_W, 400] });
-    offsetY.value = withDecay({ velocity: vy, clamp: [-CANVAS_H, 400] });
+    stopMomentum();
+    let dx = (vx / 1000) * 16;
+    let dy = (vy / 1000) * 16;
+    const step = () => {
+      if (Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) {
+        momentum.current = null;
+        return;
+      }
+      const cur = offsetRef.current;
+      setOffset({ x: clampX(cur.x + dx), y: clampY(cur.y + dy) });
+      dx *= 0.94;
+      dy *= 0.94;
+      momentum.current = requestAnimationFrame(step);
+    };
+    momentum.current = requestAnimationFrame(step);
   };
 
-  // Canvas pan: JS-thread gesture writes shared values directly (no setState
-  // per frame). withDecay gives flick momentum on the UI thread.
+  // Canvas pan: JS-thread gesture with flick momentum.
   const canvasPanGesture = useRef(
     Gesture.Pan()
       .runOnJS(true)
@@ -866,8 +860,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         panStart.current = { ...offsetRef.current };
       })
       .onUpdate(e => {
-        offsetX.value = clampX(panStart.current.x + e.translationX);
-        offsetY.value = clampY(panStart.current.y + e.translationY);
+        setOffset({
+          x: clampX(panStart.current.x + e.translationX),
+          y: clampY(panStart.current.y + e.translationY),
+        });
       })
       .onEnd(e => {
         startMomentum(e.velocityX, e.velocityY);
@@ -898,25 +894,26 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       })
   ).current;
 
-  // Pinch zoom, anchored to the viewport center. Writes shared values; the
-  // % readout syncs via the polling mirror.
+  // Pinch zoom, anchored to the viewport center. Plain setState.
   const pinchGesture = useRef(
     Gesture.Pinch()
       .runOnJS(true)
       .onStart(() => {
-        pinchStart.value = zoomSV.value;
+        pinchStart.current = zoomRef.current;
       })
       .onUpdate(e => {
-        const z0 = zoomSV.value;
-        const z1 = Math.min(2, Math.max(0.4, pinchStart.value * e.scale));
+        const z0 = zoomRef.current;
+        const z1 = Math.min(2, Math.max(0.4, pinchStart.current * e.scale));
         if (z1 !== z0) {
           const cur = offsetRef.current;
           const vx = viewportSize.current.w / 2;
           const vy = viewportSize.current.h / 2;
           const k = 1 - z1 / z0;
-          offsetX.value = clampX(cur.x + (vx - CANVAS_W / 2 - cur.x) * k);
-          offsetY.value = clampY(cur.y + (vy - CANVAS_H / 2 - cur.y) * k);
-          zoomSV.value = z1;
+          setOffset({
+            x: clampX(cur.x + (vx - CANVAS_W / 2 - cur.x) * k),
+            y: clampY(cur.y + (vy - CANVAS_H / 2 - cur.y) * k),
+          });
+          setZoom(z1);
         }
       })
   ).current;
@@ -924,20 +921,6 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const canvasGestures = useRef(
     Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
-
-  // Transform reads shared values on the UI thread via useAnimatedStyle;
-  // gestures write the shared values (JS-thread), no setState per frame.
-  const canvasStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: offsetX.value },
-      { translateY: offsetY.value },
-      { scale: zoomSV.value },
-    ],
-  }));
-
-  // Mirror shared values into JS refs for hit-testing/tap logic
-  offsetRef.current = { x: offsetX.value, y: offsetY.value };
-  zoomRef.current = zoomSV.value;
 
   // Evaluation doesn't depend on node positions, so key it off a
   // positions-free document digest — drags no longer re-run the evaluator.
@@ -1347,14 +1330,18 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             };
           }}
         >
-          <Animated.View
+          <View
             style={[
               styles.canvas,
               {
                 width: CANVAS_W,
                 height: CANVAS_H,
+                transform: [
+                  { translateX: offset.x },
+                  { translateY: offset.y },
+                  { scale: zoom },
+                ],
               },
-              canvasStyle,
             ]}
           >
           {graph.edges.map(e => (
@@ -1392,23 +1379,19 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onPinReassign={reassignOrDeletePin}
               onToggleCollapse={toggleCollapse}
               onParamChange={setParam}
-              zoom={zoomSV.value}
+              zoom={zoom}
             />
           ))}
-          </Animated.View>
+          </View>
         </View>
       </GestureDetector>
 
       {/* Zoom indicator (pinch to zoom; tap to reset) */}
       <TouchableOpacity
         style={styles.zoomControls}
-        onPress={() => {
-          zoomSV.value = 1;
-          zoomRef.current = 1;
-          setZoomDisplay(1);
-        }}
+        onPress={() => setZoom(1)}
       >
-        <Text style={styles.zoomPct}>{Math.round(zoomDisplay * 100)}%</Text>
+        <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
       </TouchableOpacity>
 
       {/* Pin palette: a side menu of color-coded pin dots. Tap a pin to arm
