@@ -166,59 +166,31 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schema]);
 
-  // Osc -> Audio Out: drive a real tone for each osc that is On and wired to
-  // an audio-out node. Keyed on the osc-relevant slice (params, wiring, on-
-  // state), NOT the whole schema, so edits elsewhere don't refire it.
-  const oscKey = useMemo(
-    () =>
-      JSON.stringify({
-        osc: oscNodes.map(n => [n.id, n.params?.freq, n.params?.wave, n.params?.on]),
-        wiring: schema.edges.filter(e => audioOutNodes.some(o => o.id === e.to)).map(e => [e.from, e.to]),
-        on: oscOn,
-      }),
-    [oscNodes, schema.edges, audioOutNodes, oscOn]
-  );
-  useEffect(() => {
-    if (audioOutNodes.length === 0) return;
-    const wiredOscIds = new Set(
-      schema.edges.filter(e => audioOutNodes.some(o => o.id === e.to)).map(e => e.from)
-    );
-    const activeOsc = oscNodes.filter(n => wiredOscIds.has(n.id) && (oscOn[n.id] ?? Boolean(n.params?.on)));
-    if (activeOsc.length === 0) {
-      Object.values(oscRefs.current).forEach((o: any) => { try { o.stop(); } catch {} });
-      oscRefs.current = {};
-      return;
-    }
-    if (!audioCtxRef.current) {
-      audioCtxRef.current = new AudioContext();
-    }
-    const ctx = audioCtxRef.current;
-    activeOsc.forEach(n => {
-      const existing = oscRefs.current[n.id];
-      const freq = typeof n.params?.freq === 'number' ? n.params.freq : 440;
-      if (!existing) {
-        try {
-          const osc = ctx.createOscillator();
-          osc.frequency.value = freq;
-          osc.type = String(n.params?.wave ?? 'sine');
-          osc.connect(ctx.destination);
-          osc.start();
-          oscRefs.current[n.id] = osc;
-        } catch {
-          // audio engine unavailable
-        }
-      } else if (existing.frequency.value !== freq) {
-        existing.frequency.value = freq;
+  // Osc tone: driven imperatively by the tap toggle, not by an effect, so
+  // there is no update loop. An osc sounds while it's On AND wired to an
+  // Audio Out node.
+  const setOscSounding = (n: GraphNode, on: boolean) => {
+    const wiredOut = schema.edges.some(e => e.from === n.id && audioOutNodes.some(o => o.id === e.to));
+    const shouldSound = on && wiredOut;
+    const existing = oscRefs.current[n.id];
+    if (shouldSound && !existing) {
+      try {
+        if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
+        const ctx = audioCtxRef.current;
+        const osc = ctx.createOscillator();
+        osc.frequency.value = typeof n.params?.freq === 'number' ? n.params.freq : 440;
+        osc.type = String(n.params?.wave ?? 'sine');
+        osc.connect(ctx.destination);
+        osc.start();
+        oscRefs.current[n.id] = osc;
+      } catch {
+        // audio engine unavailable
       }
-    });
-    Object.keys(oscRefs.current).forEach(id => {
-      if (!activeOsc.some(n => n.id === id)) {
-        try { oscRefs.current[id].stop(); } catch {}
-        delete oscRefs.current[id];
-      }
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [oscKey]);
+    } else if (!shouldSound && existing) {
+      try { existing.stop(); } catch {}
+      delete oscRefs.current[n.id];
+    }
+  };
 
   // Stop all oscillators when the runtime unmounts
   useEffect(() => {
@@ -358,7 +330,11 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       <TouchableOpacity
         key={n.id}
         style={[styles.audioCard, positioned(n), on && styles.oscOn]}
-        onPress={() => setOscOn(prev => ({ ...prev, [n.id]: !on }))}
+        onPress={() => {
+          const next = !on;
+          setOscOn(prev => ({ ...prev, [n.id]: next }));
+          setOscSounding(n, next);
+        }}
       >
         <Text style={styles.audioLabel}>{n.label ?? 'Oscillator'}</Text>
         <Text style={styles.oscState}>
