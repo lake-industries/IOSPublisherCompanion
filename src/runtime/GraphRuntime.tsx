@@ -16,6 +16,7 @@ import {
   toNumber,
 } from '../schema/graphSchema';
 import { parseProfiles, defaultMode } from '../schema/scheduler';
+import AudioRecord from 'react-native-audio-record';
 
 interface GraphRuntimeProps {
   schema: GraphSchema;
@@ -34,12 +35,15 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const [taps, setTaps] = useState<Record<string, number>>({});
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [held, setHeld] = useState<Record<string, HeldState>>({});
+  // audioin node id -> recent amplitude readings (0..1)
+  const [audio, setAudio] = useState<Record<string, number[]>>({});
+  const audioActive = useRef(false);
   // Log sink traces: nodeId -> recent entries (capped)
   const [logs, setLogs] = useState<Record<string, { value: unknown; at: number }[]>>({});
 
   const runtimeState: GraphRuntimeState = useMemo(
-    () => ({ pulses, taps, texts, held }),
-    [pulses, taps, texts, held]
+    () => ({ pulses, taps, texts, held, audio }),
+    [pulses, taps, texts, held, audio]
   );
   const { values, held: nextHeld, issues, timing } = useMemo(
     () => evaluateGraph(schema, runtimeState),
@@ -111,9 +115,46 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     n => n.params?.profile && typeof n.params.profile === 'string' && n.params.profile !== ''
   ).length;
 
+  // Audio In nodes: start mic capture when any exist, feed amplitude series.
+  const audioNodes = schema.nodes.filter(n => n.kind === 'audioin');
+  useEffect(() => {
+    if (audioNodes.length === 0 || audioActive.current) return;
+    audioActive.current = true;
+    AudioRecord.init({ sampleRate: 44100, channels: 1, bitsPerSample: 16, wavFile: 'ipc-audio.wav' });
+    AudioRecord.on('data', (data: string) => {
+      // data is base64 PCM16; compute a simple peak amplitude
+      try {
+        const bin = global.atob ? global.atob(data) : '';
+        let peak = 0;
+        for (let i = 0; i + 1 < bin.length; i += 2) {
+          const s = Math.abs(bin.charCodeAt(i) | (bin.charCodeAt(i + 1) << 8));
+          const signed = s > 32767 ? s - 65536 : s;
+          if (Math.abs(signed) > peak) peak = Math.abs(signed);
+        }
+        const level = Math.min(1, peak / 32768);
+        setAudio(prev => {
+          const next = { ...prev };
+          audioNodes.forEach(n => {
+            next[n.id] = [...(next[n.id] ?? []), level].slice(-60);
+          });
+          return next;
+        });
+      } catch {
+        // ignore malformed chunks
+      }
+    });
+    AudioRecord.start();
+    return () => {
+      AudioRecord.stop();
+      audioActive.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schema]);
+
   const isControl = (n: GraphNode) =>
     n.kind === 'tap' || n.kind === 'button' || n.kind === 'textinput';
   const controls = schema.nodes.filter(isControl);
+  const audioNodesForRender = schema.nodes.filter(n => n.kind === 'audioin');
   const labels = schema.nodes.filter(n => n.kind === 'label');
   const logNodes = schema.nodes.filter(n => n.kind === 'log');
   const listNodes = schema.nodes.filter(n => n.kind === 'list');
@@ -214,6 +255,21 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     );
   };
 
+  // Audio In: a live amplitude meter (mic permission requested on start)
+  const renderAudio = (n: GraphNode) => {
+    const readings = audio[n.id] ?? [];
+    const level = readings.length > 0 ? readings[readings.length - 1] : 0;
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <Text style={styles.audioLabel}>{n.label ?? 'Audio In'}</Text>
+        <View style={styles.audioMeterTrack}>
+          <View style={[styles.audioMeterFill, { width: `${Math.round(level * 100)}%` }]} />
+        </View>
+        <Text style={styles.audioLevel}>{(level * 100).toFixed(0)}%</Text>
+      </View>
+    );
+  };
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -244,6 +300,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {labels.map(renderLabel)}
           {logNodes.map(renderLog)}
           {listNodes.map(renderList)}
+          {audioNodesForRender.map(renderAudio)}
           {outputs.map(renderOutputCard)}
         </View>
       ) : (
@@ -252,6 +309,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {labels.map(renderLabel)}
           {logNodes.map(renderLog)}
           {listNodes.map(renderList)}
+          {audioNodesForRender.map(renderAudio)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
       )}
@@ -384,6 +442,38 @@ const styles = StyleSheet.create({
     color: '#d4d4d4',
     fontFamily: 'Courier New',
     lineHeight: 16,
+  },
+  audioCard: {
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+    padding: 12,
+    marginBottom: 10,
+    minWidth: 160,
+  },
+  audioLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#666',
+    marginBottom: 6,
+  },
+  audioMeterTrack: {
+    height: 8,
+    backgroundColor: '#f0f0f0',
+    borderRadius: 4,
+    overflow: 'hidden',
+    marginBottom: 4,
+  },
+  audioMeterFill: {
+    height: '100%',
+    backgroundColor: '#34C759',
+    borderRadius: 4,
+  },
+  audioLevel: {
+    fontSize: 11,
+    color: '#333',
+    fontFamily: 'Courier New',
   },
   outputCard: {
     backgroundColor: '#f5f9ff',

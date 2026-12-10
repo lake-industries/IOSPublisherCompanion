@@ -214,6 +214,18 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// List view rendering the wired series',
   },
+  audioin: {
+    kind: 'audioin',
+    title: 'Audio In',
+    family: 'source',
+    inputs: [],
+    outputs: [{ id: 'level', label: 'Level', data: 'series' }],
+    params: [
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// AVAudioEngine input tap; emits amplitude series',
+  },
   label: {
     kind: 'label',
     title: 'Label',
@@ -673,6 +685,8 @@ export interface GraphRuntimeState {
   texts?: Record<string, string>;
   /** counter/store node id -> latched state from the previous evaluation */
   held?: Record<string, HeldState>;
+  /** audioin node id -> recent amplitude readings (series) */
+  audio?: Record<string, number[]>;
 }
 
 /**
@@ -919,6 +933,9 @@ export function evaluateGraph(
         break;
       case 'pin':
         // Config pin; assigns to its attached node, contributes no value.
+        break;
+      case 'audioin':
+        result = runtime?.audio?.[nodeId] ?? [];
         break;
       default: {
         const def = defForGraph(graph, node.kind);
