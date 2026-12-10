@@ -888,7 +888,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           const off = offsetRef.current;
           const canvasX = CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z;
           const canvasY = CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z;
-          addNodeAtRef.current(kind, canvasX - NODE_W / 2, canvasY - 20);
+          // Defer the add out of the running gesture event
+          queueMicrotask(() => addNodeAtRef.current(kind, canvasX - NODE_W / 2, canvasY - 20));
           setPlacingKind(null);
         } else {
           setSelectedNodeId(null);
