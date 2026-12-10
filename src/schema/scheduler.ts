@@ -68,7 +68,7 @@ export function availablePins(graph: GraphSchema): { assigns: string; category: 
   });
   return out;
 }
- * params.profile, else the default mode. */
+
 export function nodeProfile(node: GraphNode, graph: GraphSchema): string {
   const pin = graph.nodes.find(
     n =>
