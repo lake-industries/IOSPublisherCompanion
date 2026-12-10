@@ -143,6 +143,8 @@ interface NodeViewProps {
   onRegisterInput: (nodeId: string, port: string, x: number, y: number) => void;
   onPinReassign: (nodeId: string) => void;
   onToggleCollapse: (nodeId: string) => void;
+  /** For pins attached to a collapsed node: ring position around the dot */
+  orbitPos?: { x: number; y: number } | null;
   onParamChange: (id: string, paramId: string, value: unknown) => void;
 }
 
@@ -169,6 +171,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   onRegisterInput,
   onPinReassign,
   onToggleCollapse,
+  orbitPos,
   onParamChange,
 }) => {
   const pos = useRef({ x: node.x, y: node.y });
@@ -500,7 +503,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
         <View
           style={[
             styles.pinDot,
-            { left: node.x, top: node.y, backgroundColor: color },
+            { left: (orbitPos?.x ?? node.x), top: (orbitPos?.y ?? node.y), backgroundColor: color },
             selected && styles.pinDotSelected,
           ]}
         >
@@ -951,6 +954,35 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const errorCount = (evalResult.issues ?? []).filter(i => i.severity === 'error').length;
   const perfCount = (evalResult.issues ?? []).filter(i => i.severity === 'perf').length;
 
+  // Pins attached to a collapsed node orbit it in a ring instead of using
+  // their stored position. Compute a position override per such pin.
+  const pinOrbit = useMemo(() => {
+    const map = new Map<string, { x: number; y: number }>();
+    const collapsedIds = new Set(graph.nodes.filter(n => n.collapsed).map(n => n.id));
+    // group pins by their collapsed target
+    const byTarget = new Map<string, GraphNode[]>();
+    graph.nodes.forEach(n => {
+      if (n.kind === 'pin' && n.attachedTo && collapsedIds.has(n.attachedTo)) {
+        const arr = byTarget.get(n.attachedTo) ?? [];
+        arr.push(n);
+        byTarget.set(n.attachedTo, arr);
+      }
+    });
+    byTarget.forEach((pins, targetId) => {
+      const target = graph.nodes.find(n => n.id === targetId);
+      if (!target) return;
+      const radius = 46;
+      pins.forEach((pin, i) => {
+        const angle = (i / pins.length) * Math.PI * 2 - Math.PI / 2;
+        map.set(pin.id, {
+          x: target.x + Math.cos(angle) * radius - 13,
+          y: target.y + Math.sin(angle) * radius - 13,
+        });
+      });
+    });
+    return map;
+  }, [graph]);
+
   const defOf = (kind: string): NodeKindDef =>
     defForGraph(graph, kind) ?? FALLBACK_DEF(kind);
   // Pins are not placeable from the toolbar - they come from the pin menu
@@ -1378,6 +1410,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               onRegisterInput={registerInputPort}
               onPinReassign={reassignOrDeletePin}
               onToggleCollapse={toggleCollapse}
+              orbitPos={pinOrbit.get(n.id) ?? null}
               onParamChange={setParam}
               zoom={zoom}
             />
