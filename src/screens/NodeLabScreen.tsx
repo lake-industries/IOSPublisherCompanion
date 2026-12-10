@@ -125,6 +125,8 @@ interface NodeViewProps {
   def: NodeKindDef;
   value: unknown;
   selected: boolean;
+  /** Part of the current lasso multi-selection */
+  inMulti: boolean;
   hasError: boolean;
   isSlow: boolean;
   pendingFrom: { nodeId: string; port: string } | null;
@@ -153,6 +155,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   def,
   value,
   selected,
+  inMulti,
   hasError,
   isSlow,
   pendingFrom,
@@ -548,6 +551,7 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
           styles.node,
           { left: node.x, top: node.y, height: h, width: NODE_W },
           selected && styles.nodeSelected,
+          inMulti && styles.nodeMulti,
         ]}
       >
       <View style={styles.nodeHeader}>
@@ -924,6 +928,10 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const canvasGestures = useRef(
     Gesture.Race(canvasPanGesture, pinchGesture, canvasTapGesture)
   ).current;
+  // Keep the canvas gestures enabled/disabled in step with lasso mode
+  canvasPanGesture.enabled(!lassoMode);
+  pinchGesture.enabled(!lassoMode);
+  canvasTapGesture.enabled(!lassoMode);
 
   // Evaluation doesn't depend on node positions, so key it off a
   // positions-free document digest — drags no longer re-run the evaluator.
@@ -1077,6 +1085,16 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [armedPin, setArmedPin] = useState<string | null>(null); // assigns string
   const armedPinRef = useRef(armedPin);
   armedPinRef.current = armedPin;
+
+  // --- Lasso / drawing mode: circle nodes to multi-select, then bulk ops ---
+  const [lassoMode, setLassoMode] = useState(false);
+  const [lassoPath, setLassoPath] = useState<{ x: number; y: number }[]>([]);
+  const [multiSelected, setMultiSelected] = useState<string[]>([]);
+  const lassoRef = useRef<{ x: number; y: number }[]>([]);
+  const lassoModeRef = useRef(false);
+  lassoModeRef.current = lassoMode;
+  const multiSelectedRef = useRef(multiSelected);
+  multiSelectedRef.current = multiSelected;
 
   // Spawn a pin attached to a node directly (tap-pin-then-node path)
   const assignPinTo = useCallback((assigns: string, targetId: string) => {
@@ -1290,6 +1308,86 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     });
   }, []);
 
+  // --- Lasso helpers ---
+  const pointInPolygon = (px: number, py: number, poly: { x: number; y: number }[]): boolean => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+
+  // The lasso gesture draws a freehand path on the canvas (canvas coords).
+  const lassoGesture = useRef(
+    Gesture.Pan()
+      .runOnJS(true)
+      .onStart(e => {
+        const z = zoomRef.current;
+        const off = offsetRef.current;
+        lassoRef.current = [{
+          x: CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z,
+          y: CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z,
+        }];
+        setLassoPath([...lassoRef.current]);
+      })
+      .onUpdate(e => {
+        const z = zoomRef.current;
+        const off = offsetRef.current;
+        lassoRef.current.push({
+          x: CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z,
+          y: CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z,
+        });
+        setLassoPath([...lassoRef.current]);
+      })
+      .onEnd(() => {
+        const poly = lassoRef.current;
+        lassoRef.current = [];
+        setLassoPath([]);
+        if (poly.length > 4) {
+          const hit = graphRef.current.nodes
+            .filter(n => n.kind !== 'pin')
+            .filter(n => pointInPolygon(n.x + NODE_W / 2, n.y + nodeHeight(n, defOf(n.kind)) / 2, poly))
+            .map(n => n.id);
+          setMultiSelected(hit);
+        }
+      })
+  ).current;
+
+  // Bulk ops over the multi-selected set
+  const bulkDelete = useCallback(() => {
+    const ids = new Set(multiSelectedRef.current);
+    setGraph(prev => {
+      const next = {
+        ...prev,
+        nodes: prev.nodes.filter(n => !ids.has(n.id) && !(n.kind === 'pin' && n.attachedTo && ids.has(n.attachedTo))),
+        edges: prev.edges.filter(e => !ids.has(e.from) && !ids.has(e.to)),
+      };
+      commitRef.current(next);
+      return next;
+    });
+    setMultiSelected([]);
+  }, []);
+
+  const bulkCollapse = useCallback((collapsed: boolean) => {
+    const ids = new Set(multiSelectedRef.current);
+    setGraph(prev => {
+      const next = {
+        ...prev,
+        nodes: prev.nodes.map(n => (ids.has(n.id) ? { ...n, collapsed } : n)),
+      };
+      commitRef.current(next);
+      return next;
+    });
+  }, []);
+
+  const bulkAssignPin = useCallback((assigns: string) => {
+    multiSelectedRef.current.forEach(id => assignPinToRef.current(assigns, id));
+    setMultiSelected([]);
+  }, []);
+
   return (
     <KeyboardAvoidingView
       style={styles.editorContainer}
@@ -1362,6 +1460,25 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
             };
           }}
         >
+          {/* Lasso drawing layer: active in lasso mode, draws the freehand
+              path and circle-selects nodes on release */}
+          {lassoMode && (
+            <GestureDetector gesture={lassoGesture}>
+              <View style={styles.lassoLayer} pointerEvents="auto" />
+            </GestureDetector>
+          )}
+          {/* Lasso trail (drawn as dots along the path) */}
+          {lassoPath.length > 1 &&
+            lassoPath.filter((_, i) => i % 3 === 0).map((p, i) => (
+              <View
+                key={i}
+                pointerEvents="none"
+                style={[
+                  styles.lassoDot,
+                  { left: p.x - 2, top: p.y - 2 },
+                ]}
+              />
+            ))}
           <View
             style={[
               styles.canvas,
@@ -1393,6 +1510,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
               def={defOf(n.kind)}
               value={evalResult.values[n.id]}
               selected={selectedNodeId === n.id}
+              inMulti={multiSelected.includes(n.id)}
               hasError={nodeIssues.get(n.id)?.error ?? false}
               isSlow={nodeIssues.get(n.id)?.perf ?? false}
               pendingFrom={pendingFrom}
@@ -1426,6 +1544,41 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       >
         <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
       </TouchableOpacity>
+
+      {/* Lasso mode toggle (across from the pin menu) */}
+      <TouchableOpacity
+        style={[styles.lassoToggle, lassoMode && styles.lassoToggleOn]}
+        onPress={() => {
+          setLassoMode(m => !m);
+          if (lassoMode) setMultiSelected([]);
+        }}
+      >
+        <Text style={styles.lassoToggleText}>{lassoMode ? '×' : '◎'}</Text>
+      </TouchableOpacity>
+
+      {/* Multi-select action bar */}
+      {multiSelected.length > 0 && (
+        <View style={styles.multiBar}>
+          <Text style={styles.multiBarText}>{multiSelected.length} selected</Text>
+          <TouchableOpacity style={styles.multiBtn} onPress={() => bulkCollapse(true)}>
+            <Text style={styles.multiBtnText}>Collapse</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.multiBtn} onPress={() => bulkCollapse(false)}>
+            <Text style={styles.multiBtnText}>Expand</Text>
+          </TouchableOpacity>
+          {armedPin && (
+            <TouchableOpacity style={styles.multiBtn} onPress={() => bulkAssignPin(armedPin)}>
+              <Text style={styles.multiBtnText}>Pin: {armedPin.split(':')[1]}</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={[styles.multiBtn, styles.multiBtnDanger]} onPress={bulkDelete}>
+            <Text style={styles.multiBtnTextDanger}>Delete</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.multiBtn} onPress={() => setMultiSelected([])}>
+            <Text style={styles.multiBtnText}>Clear</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Pin palette: a side menu of color-coded pin dots. Tap a pin to arm
           it, then tap a node to assign. No free-floating pins. */}
@@ -1969,6 +2122,82 @@ const styles = StyleSheet.create({
     color: '#999',
     paddingVertical: 6,
   },
+  lassoDot: {
+    position: 'absolute',
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#007AFF',
+  },
+  lassoLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 15,
+  },
+  lassoToggle: {
+    position: 'absolute',
+    left: 12,
+    top: 46,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 20,
+  },
+  lassoToggleOn: {
+    backgroundColor: '#007AFF',
+  },
+  lassoToggleText: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  multiBar: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 90,
+    backgroundColor: 'rgba(255,255,255,0.97)',
+    borderRadius: 10,
+    padding: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 6,
+    zIndex: 25,
+  },
+  multiBarText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#000',
+    marginRight: 8,
+  },
+  multiBtn: {
+    backgroundColor: '#eef2f7',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginRight: 6,
+    marginVertical: 2,
+  },
+  multiBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#333',
+  },
+  multiBtnDanger: {
+    backgroundColor: '#FF3B30',
+  },
+  multiBtnTextDanger: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#fff',
+  },
   pinMenuHint: {
     fontSize: 11,
     color: '#007AFF',
@@ -2039,6 +2268,12 @@ const styles = StyleSheet.create({
   },
   nodeSelected: {
     borderColor: '#007AFF',
+  },
+  nodeMulti: {
+    borderColor: '#5856D6',
+    shadowColor: '#5856D6',
+    shadowOpacity: 0.4,
+    shadowRadius: 4,
   },
   nodeHeader: {
     flexDirection: 'row',
