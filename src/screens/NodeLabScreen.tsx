@@ -38,6 +38,16 @@ const CANVAS_W = 2400;
 const CANVAS_H = 1600;
 const NODE_W = 132;
 
+/** Pin colors by assignment category; dimmer when unattached. */
+function pinColorFor(category: string, attached: boolean): string {
+  const base =
+    category === 'tab' ? '#FF9500'
+    : category === 'profile' ? '#5856D6'
+    : category === 'theme' ? '#34C759'
+    : '#8E8E93';
+  return attached ? base : base + '99';
+}
+
 /**
  * Numeric/string param editor that keeps a raw text draft while editing:
  * clearing the field no longer snaps to 0, and partial input like "1."
@@ -423,6 +433,16 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   const pinDropRef = useRef(onPinDrop);
   pinDropRef.current = onPinDrop;
 
+  // Pin label: shown on tap (toggles), hidden by default so the dot is clean
+  const [showPinLabel, setShowPinLabel] = useState(false);
+  const pinTap = useRef(
+    Gesture.Tap()
+      .runOnJS(true)
+      .onEnd((_e, success) => {
+        if (success) setShowPinLabel(prev => !prev);
+      })
+  ).current;
+
   // Pin drag: same select/drag machine, but attach (or detach) on drop.
   const pinPan = useRef(
     Gesture.Pan()
@@ -463,19 +483,23 @@ const NodeView: React.FC<NodeViewProps> = React.memo(({
   ).current;
 
   if (isPin) {
+    const assigns = String(node.params?.assigns ?? '');
+    const category = assigns.split(':')[0];
+    const color = pinColorFor(category, !!node.attachedTo);
     return (
-      <GestureDetector gesture={pinPan}>
+      <GestureDetector gesture={Gesture.Exclusive(pinPan, pinTap)}>
         <View
           style={[
             styles.pinDot,
-            { left: node.x, top: node.y },
+            { left: node.x, top: node.y, backgroundColor: color },
             selected && styles.pinDotSelected,
-            node.attachedTo ? styles.pinDotAttached : null,
           ]}
         >
-          <Text style={styles.pinDotText}>
-            {String(node.params?.assigns ?? '').replace(/^profile:/, '') || 'pin'}
-          </Text>
+          {showPinLabel ? (
+            <Text style={styles.pinDotText} numberOfLines={1}>
+              {assigns.split(':')[1] || category || 'pin'}
+            </Text>
+          ) : null}
           <TouchableOpacity onPress={() => onDelete(node.id)} hitSlop={10} style={styles.pinDelete}>
             <Text style={styles.pinDeleteText}>✕</Text>
           </TouchableOpacity>
@@ -965,10 +989,12 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   // When a pin is moved, attach it to the nearest node within range.
   const ATTACH_RANGE = 90;
   // Where an attached pin docks, by what it assigns (its category).
+  // Pins hover just above/below the node edge so they don't block the
+  // title bar or the body.
   const pinDockOffset = (assigns: string): { dx: number; dy: number } => {
-    if (assigns.startsWith('tab:')) return { dx: NODE_W - 14, dy: -14 };      // top-right
-    if (assigns.startsWith('profile:')) return { dx: NODE_W / 2 - 14, dy: -14 }; // top-center
-    return { dx: -14, dy: -14 };                                                // top-left (default)
+    if (assigns.startsWith('tab:')) return { dx: NODE_W - 10, dy: -30 };      // above top-right
+    if (assigns.startsWith('profile:')) return { dx: NODE_W / 2 - 13, dy: -30 }; // above top-center
+    return { dx: -10, dy: -30 };                                                // above top-left (default)
   };
   const attachPin = useCallback((id: string) => {
     setGraph(prev => {
@@ -1660,13 +1686,11 @@ const styles = StyleSheet.create({
   },
   pinDot: {
     position: 'absolute',
-    minWidth: 56,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#5856D6',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 10,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.2,
@@ -1677,28 +1701,26 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#007AFF',
   },
-  pinDotAttached: {
-    backgroundColor: '#34C759',
-  },
   pinDotText: {
     color: '#fff',
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
+    paddingHorizontal: 2,
   },
   pinDelete: {
     position: 'absolute',
     top: -6,
     right: -6,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
     backgroundColor: '#FF3B30',
     justifyContent: 'center',
     alignItems: 'center',
   },
   pinDeleteText: {
     color: '#fff',
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: '700',
   },
   canvasViewport: {
