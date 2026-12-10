@@ -17,6 +17,7 @@ import {
 } from '../schema/graphSchema';
 import { parseProfiles, defaultMode } from '../schema/scheduler';
 import AudioRecord from 'react-native-audio-record';
+import { AudioContext } from 'react-native-audio-api';
 
 interface GraphRuntimeProps {
   schema: GraphSchema;
@@ -37,7 +38,11 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const [held, setHeld] = useState<Record<string, HeldState>>({});
   // audioin node id -> recent amplitude readings (0..1)
   const [audio, setAudio] = useState<Record<string, number[]>>({});
+  // osc node id -> whether it's sounding (mirrors its On param)
+  const [oscOn, setOscOn] = useState<Record<string, boolean>>({});
   const audioActive = useRef(false);
+  const audioCtxRef = useRef<any>(null);
+  const oscRefs = useRef<Record<string, any>>({});
   // Log sink traces: nodeId -> recent entries (capped)
   const [logs, setLogs] = useState<Record<string, { value: unknown; at: number }[]>>({});
 
@@ -125,6 +130,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
 
   // Audio In nodes: start mic capture when any exist, feed amplitude series.
   const audioNodes = schema.nodes.filter(n => n.kind === 'audioin');
+  const audioOutNodes = schema.nodes.filter(n => n.kind === 'audioout');
+  const oscNodes = schema.nodes.filter(n => n.kind === 'osc');
   useEffect(() => {
     if (audioNodes.length === 0 || audioActive.current) return;
     audioActive.current = true;
@@ -158,6 +165,53 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schema]);
+
+  // Osc -> Audio Out: drive a real tone for each osc that is On and wired to
+  // an audio-out node. Lazily creates one AudioContext + osc per osc node.
+  useEffect(() => {
+    if (audioOutNodes.length === 0) return;
+    // Which osc nodes are wired to an audio-out
+    const wiredOscIds = new Set(
+      schema.edges.filter(e => audioOutNodes.some(o => o.id === e.to)).map(e => e.from)
+    );
+    const activeOsc = oscNodes.filter(n => wiredOscIds.has(n.id) && (oscOn[n.id] ?? Boolean(n.params?.on)));
+    if (activeOsc.length === 0) {
+      // stop all
+      Object.values(oscRefs.current).forEach((o: any) => { try { o.stop(); } catch {} });
+      oscRefs.current = {};
+      return;
+    }
+    if (!audioCtxRef.current) {
+      audioCtxRef.current = new AudioContext();
+    }
+    const ctx = audioCtxRef.current;
+    activeOsc.forEach(n => {
+      const existing = oscRefs.current[n.id];
+      const freq = typeof n.params?.freq === 'number' ? n.params.freq : 440;
+      if (!existing) {
+        try {
+          const osc = ctx.createOscillator();
+          osc.frequency.value = freq;
+          osc.type = String(n.params?.wave ?? 'sine');
+          osc.connect(ctx.destination);
+          osc.start();
+          oscRefs.current[n.id] = osc;
+        } catch {
+          // audio engine unavailable
+        }
+      } else if (existing.frequency.value !== freq) {
+        existing.frequency.value = freq;
+      }
+    });
+    // stop osc nodes no longer active
+    Object.keys(oscRefs.current).forEach(id => {
+      if (!activeOsc.some(n => n.id === id)) {
+        try { oscRefs.current[id].stop(); } catch {}
+        delete oscRefs.current[id];
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schema, oscOn, audioOutNodes.length, oscNodes.length]);
 
   const isControl = (n: GraphNode) =>
     n.kind === 'tap' || n.kind === 'button' || n.kind === 'textinput';
@@ -278,6 +332,34 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     );
   };
 
+  // Oscillator: a tone control (freq/wave come from its params; On toggles sound)
+  const renderOsc = (n: GraphNode) => {
+    const on = oscOn[n.id] ?? Boolean(n.params?.on);
+    return (
+      <TouchableOpacity
+        key={n.id}
+        style={[styles.audioCard, positioned(n), on && styles.oscOn]}
+        onPress={() => setOscOn(prev => ({ ...prev, [n.id]: !on }))}
+      >
+        <Text style={styles.audioLabel}>{n.label ?? 'Oscillator'}</Text>
+        <Text style={styles.oscState}>
+          {typeof n.params?.freq === 'number' ? n.params.freq : 440}Hz · {String(n.params?.wave ?? 'sine')} · {on ? 'ON' : 'OFF'}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
+
+  // Audio Out: a speaker indicator (plays whatever is wired in)
+  const renderAudioOut = (n: GraphNode) => {
+    const wired = schema.edges.some(e => e.to === n.id);
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <Text style={styles.audioLabel}>{n.label ?? 'Audio Out'}</Text>
+        <Text style={styles.oscState}>{wired ? '🔊 connected' : '🔇 (wire an osc or audio-in)'}</Text>
+      </View>
+    );
+  };
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -286,7 +368,14 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   );
 
   const isEmpty =
-    controls.length === 0 && labels.length === 0 && logNodes.length === 0 && listNodes.length === 0 && outputs.length === 0;
+    controls.length === 0 &&
+    labels.length === 0 &&
+    logNodes.length === 0 &&
+    listNodes.length === 0 &&
+    audioNodesForRender.length === 0 &&
+    oscNodes.length === 0 &&
+    audioOutNodes.length === 0 &&
+    outputs.length === 0;
 
   return (
     <View style={styles.container}>
@@ -309,6 +398,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {logNodes.map(renderLog)}
           {listNodes.map(renderList)}
           {audioNodesForRender.map(renderAudio)}
+          {oscNodes.map(renderOsc)}
+          {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
         </View>
       ) : (
@@ -318,6 +409,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {logNodes.map(renderLog)}
           {listNodes.map(renderList)}
           {audioNodesForRender.map(renderAudio)}
+          {oscNodes.map(renderOsc)}
+          {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
       )}
@@ -480,6 +573,15 @@ const styles = StyleSheet.create({
   },
   audioLevel: {
     fontSize: 11,
+    color: '#333',
+    fontFamily: 'Courier New',
+  },
+  oscOn: {
+    borderColor: '#34C759',
+    borderWidth: 2,
+  },
+  oscState: {
+    fontSize: 12,
     color: '#333',
     fontFamily: 'Courier New',
   },

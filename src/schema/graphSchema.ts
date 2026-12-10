@@ -229,6 +229,33 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// AVAudioEngine input tap; emits amplitude',
   },
+  osc: {
+    kind: 'osc',
+    title: 'Oscillator',
+    family: 'source',
+    inputs: [],
+    outputs: [{ id: 'out', label: 'Out' }],
+    params: [
+      { id: 'freq', type: 'number', label: 'Freq (Hz)', default: 440 },
+      { id: 'wave', type: 'string', label: 'Wave (sine/square/saw/tri)', default: 'sine' },
+      { id: 'on', type: 'boolean', label: 'On', default: false },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// AVAudioEngine oscillator; freq/wave params',
+  },
+  audioout: {
+    kind: 'audioout',
+    title: 'Audio Out',
+    family: 'sink',
+    inputs: [{ id: 'in', label: 'In' }],
+    outputs: [],
+    params: [
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// plays the wired audio signal to the output route',
+  },
   label: {
     kind: 'label',
     title: 'Label',
@@ -944,6 +971,17 @@ export function evaluateGraph(
           : series;
         break;
       }
+      case 'osc': {
+        // The oscillator's output is its frequency (the tone itself is
+        // produced by the audio-out sink; this value drives pitch control)
+        const f = node.params?.freq;
+        result = typeof f === 'number' ? f : 440;
+        break;
+      }
+      case 'audioout':
+        // Sink: value is whatever is wired in (not displayed)
+        result = inputOf(nodeId, 'in', visiting);
+        break;
       default: {
         const def = defForGraph(graph, node.kind);
         if (def?.expression) {
