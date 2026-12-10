@@ -823,6 +823,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const zoomRef = useRef(1);
   const offsetRef = useRef({ x: 0, y: 0 });
   const panStart = useRef({ x: 0, y: 0 });
+  const pinchStart = useRef(1);
   const viewportSize = useRef({ w: 360, h: 600 });
 
   // Poll shared values into JS refs (hit-testing, tap coords) and the %
