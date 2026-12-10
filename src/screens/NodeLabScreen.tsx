@@ -936,10 +936,23 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   addNodeAtRef.current = addNodeAt;
 
   const moveNode = useCallback((id: string, x: number, y: number) => {
-    setGraph(prev => ({
-      ...prev,
-      nodes: prev.nodes.map(n => (n.id === id ? { ...n, x, y } : n)),
-    }));
+    setGraph(prev => {
+      const moving = prev.nodes.find(n => n.id === id);
+      if (!moving) return prev;
+      const dx = x - moving.x;
+      const dy = y - moving.y;
+      return {
+        ...prev,
+        nodes: prev.nodes.map(n => {
+          if (n.id === id) return { ...n, x, y };
+          // Attached pins follow their node
+          if (n.kind === 'pin' && n.attachedTo === id) {
+            return { ...n, x: n.x + dx, y: n.y + dy };
+          }
+          return n;
+        }),
+      };
+    });
   }, []);
 
   const persistPositions = useCallback(() => {
@@ -951,25 +964,39 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   // When a pin is moved, attach it to the nearest node within range.
   const ATTACH_RANGE = 90;
+  // Where an attached pin docks, by what it assigns (its category).
+  const pinDockOffset = (assigns: string): { dx: number; dy: number } => {
+    if (assigns.startsWith('tab:')) return { dx: NODE_W - 14, dy: -14 };      // top-right
+    if (assigns.startsWith('profile:')) return { dx: NODE_W / 2 - 14, dy: -14 }; // top-center
+    return { dx: -14, dy: -14 };                                                // top-left (default)
+  };
   const attachPin = useCallback((id: string) => {
     setGraph(prev => {
       const pin = prev.nodes.find(n => n.id === id);
       if (!pin || pin.kind !== 'pin') return prev;
       let bestId: string | null = null;
       let bestDist = ATTACH_RANGE;
+      let target: GraphNode | undefined;
       prev.nodes.forEach(n => {
         if (n.id === id || n.kind === 'pin') return;
         const d = Math.hypot(n.x - pin.x, n.y - pin.y);
         if (d < bestDist) {
           bestDist = d;
           bestId = n.id;
+          target = n;
         }
       });
       const next = {
         ...prev,
-        nodes: prev.nodes.map(n =>
-          n.id === id ? { ...n, attachedTo: bestId ?? undefined } : n
-        ),
+        nodes: prev.nodes.map(n => {
+          if (n.id !== id) return n;
+          if (bestId && target) {
+            const { dx, dy } = pinDockOffset(String(pin.params?.assigns ?? ''));
+            // Dock at the category anchor on the target node
+            return { ...n, attachedTo: bestId, x: target.x + dx, y: target.y + dy };
+          }
+          return { ...n, attachedTo: undefined };
+        }),
       };
       commitRef.current(next);
       return next;
