@@ -145,8 +145,17 @@ const RemoteScreen: React.FC = () => {
 
   if (!configured) {
     return (
-      <ScrollView style={styles.container} contentContainerStyle={styles.form}>
-        <Text style={styles.title}>Connect the task queue</Text>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.form}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>Connect the task queue</Text>
+          <TouchableOpacity onPress={() => Keyboard.dismiss()}>
+            <Text style={styles.doneBtn}>Done</Text>
+          </TouchableOpacity>
+        </View>
         <Text style={styles.help}>
           Create a small private GitHub repo as the task queue, and a fine-grained
           personal access token with Contents read/write on it. The Remote Task
@@ -184,9 +193,14 @@ const RemoteScreen: React.FC = () => {
     <View style={styles.container}>
       <View style={styles.headerRow}>
         <Text style={styles.title}>Remote</Text>
-        <TouchableOpacity onPress={() => setConfigured(false)}>
-          <Text style={styles.link}>settings</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <TouchableOpacity onPress={() => Keyboard.dismiss()} style={{ marginRight: 16 }}>
+            <Text style={styles.doneBtn}>Done</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setConfigured(false)}>
+            <Text style={styles.link}>settings</Text>
+          </TouchableOpacity>
+        </View>
       </View>
       <Text style={styles.help}>
         Queue: {repo} — tasks are picked up by the Remote Task Bridge on the Mac.
@@ -302,6 +316,7 @@ const styles = StyleSheet.create({
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { fontSize: 24, fontWeight: 'bold', color: '#000', marginBottom: 8 },
   link: { color: '#007AFF', fontSize: 14 },
+  doneBtn: { color: '#007AFF', fontSize: 14, fontWeight: '600' },
   help: { fontSize: 13, color: '#666', marginBottom: 16, lineHeight: 18 },
   label: { fontSize: 12, fontWeight: '600', color: '#666', marginBottom: 4, marginTop: 10 },
   input: {
