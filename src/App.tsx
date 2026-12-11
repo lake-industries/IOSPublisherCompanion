@@ -11,6 +11,7 @@ import PreviewScreen from './screens/PreviewScreen';
 import SimulatorScreen from './screens/SimulatorScreen';
 import NodeLabScreen from './screens/NodeLabScreen';
 import TypeEditorScreen from './screens/TypeEditorScreen';
+import RemoteScreen from './screens/RemoteScreen';
 import { ProjectProvider } from './context/ProjectContext';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
@@ -82,6 +83,18 @@ const TypesStack = () => {
   );
 };
 
+const RemoteStack = () => {
+  return (
+    <Stack.Navigator>
+      <Stack.Screen
+        name="RemoteMain"
+        component={RemoteScreen}
+        options={{ title: 'Remote' }}
+      />
+    </Stack.Navigator>
+  );
+};
+
 const SimulatorStack = () => {
   return (
     <Stack.Navigator>
@@ -104,6 +117,7 @@ const RootNavigator = () => {
           : route.name === 'PreviewTab' ? 'Preview'
           : route.name === 'NodeLabTab' ? 'Nodes'
           : route.name === 'TypesTab' ? 'Types'
+          : route.name === 'RemoteTab' ? 'Remote'
           : 'Simulator',
         headerShown: false,
         tabBarLabelStyle: { fontSize: 11 },
@@ -118,6 +132,7 @@ const RootNavigator = () => {
       <Tab.Screen name="PreviewTab" component={PreviewStack} />
       <Tab.Screen name="NodeLabTab" component={NodeLabStack} />
       <Tab.Screen name="TypesTab" component={TypesStack} />
+      <Tab.Screen name="RemoteTab" component={RemoteStack} />
       <Tab.Screen name="SimulatorTab" component={SimulatorStack} />
     </Tab.Navigator>
   );

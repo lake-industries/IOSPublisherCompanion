@@ -1,0 +1,43 @@
+{
+  "name": "remote-task-bridge",
+  "displayName": "Remote Task Bridge",
+  "description": "Watches a git task-queue repo and runs Copilot prompts and allowlisted shell commands on this machine, writing results back. Lets a remote client drive Copilot and builds without local network access.",
+  "version": "0.0.1",
+  "publisher": "sean",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Remote Task Bridge",
+      "properties": {
+        "remoteBridge.repoPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the locally-cloned task-queue repo."
+        },
+        "remoteBridge.pollSeconds": {
+          "type": "number",
+          "default": 15,
+          "description": "How often to pull the task repo and process pending tasks."
+        },
+        "remoteBridge.allowShell": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow shell-type tasks to run on this machine."
+        },
+        "remoteBridge.shellAllow": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["git", "npm", "bundle", "pod"],
+          "description": "Allowed command prefixes for shell tasks."
+        }
+      }
+    }
+  }
+}
