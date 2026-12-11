@@ -112,12 +112,18 @@ const RemoteScreen: React.FC = () => {
     setBusy(true);
     const id = uuid().slice(0, 8);
     const task = { id, type, ...body, createdAt: new Date().toISOString() };
-    const ok = await putFile(
-      cfg,
-      `tasks/pending/${id}.json`,
-      JSON.stringify(task, null, 2),
-      `task ${id} (${type})`
-    );
+    let ok = false;
+    let errMsg = '';
+    try {
+      ok = await putFile(
+        cfg,
+        `tasks/pending/${id}.json`,
+        JSON.stringify(task, null, 2),
+        `task ${id} (${type})`
+      );
+    } catch (e) {
+      errMsg = e instanceof Error ? e.message : String(e);
+    }
     setBusy(false);
     if (ok) {
       if (type === 'chat') setPrompt('');
@@ -125,7 +131,7 @@ const RemoteScreen: React.FC = () => {
       else { setEditFile(''); setEditFind(''); setEditReplace(''); }
       Alert.alert('Sent', 'Task queued. The Mac will pick it up on its next poll.');
     } else {
-      Alert.alert('Failed', 'Could not write the task to the repo. Check token/repo.');
+      Alert.alert('Failed', errMsg || 'Could not write the task to the repo. Check token/repo.');
     }
   };
 

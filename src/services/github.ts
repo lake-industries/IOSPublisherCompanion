@@ -61,7 +61,11 @@ export async function putFile(
       ...(sha ? { sha } : {}),
     }),
   });
-  return res.ok;
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`GitHub ${res.status}: ${body.slice(0, 200)}`);
+  }
+  return true;
 }
 
 /** Read a file's text content, or null if missing. */
