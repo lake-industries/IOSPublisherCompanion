@@ -1,23 +1,22 @@
 // Remote Task Bridge for VS Code
-// Plain-JS extension (no build step). Watches a git "task queue" repo and
-// executes tasks on this machine: forward a prompt to Copilot (vscode.lm),
-// or run an allowlisted shell command. Results are written back to the repo
-// and pushed, so a remote client (e.g. the companion app on a phone) can
-// drive Copilot and builds without local network access.
+// Plain-JS extension (no build step). Two ways to receive tasks:
+//   1. Poll a git task-queue repo (tasks/pending -> tasks/done), pushing
+//      results back. For phone -> GitHub -> Mac.
+//   2. A local HTTP server (POST /task) so a device on the same network can
+//      submit a task directly; the bridge runs it and writes/pushes the
+//      result to the queue repo (which holds the GitHub credentials).
+// Task types: "chat" (Copilot via vscode.lm), "shell" (allowlisted), "edit"
+// (find/replace a file in editRepoPath, commit, push).
 //
-// Queue layout in the task repo:
-//   tasks/pending/<id>.json   { id, type: "chat"|"shell", prompt?|command?, createdAt }
-//   tasks/done/<id>.json      { id, ok, output, model?, finishedAt }
-//
-// Setup (in VS Code settings.json):
-//   "remoteBridge.repoPath": "/absolute/path/to/cloned/task-repo"
-//   "remoteBridge.allowShell": true
-//   "remoteBridge.shellAllow": ["npm", "git", "bundle", "pod"]   // command prefixes
-//
-// The extension polls by `git pull`-ing the repo on an interval, processes
-// pending tasks, and `git commit && git push`es results. No inbound ports.
+// Settings (settings.json):
+//   remoteBridge.repoPath      - absolute path to the cloned task-queue repo
+//   remoteBridge.allowShell    - allow shell tasks
+//   remoteBridge.shellAllow    - allowed command prefixes
+//   remoteBridge.editRepoPath  - repo that "edit" tasks modify (defaults to repoPath)
+//   remoteBridge.port          - local HTTP port (default 31415)
 
 const vscode = require("vscode");
+const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const { execFile } = require("child_process");
@@ -26,10 +25,85 @@ const PENDING = path.join("tasks", "pending");
 const DONE = path.join("tasks", "done");
 
 let timer = null;
+let server = null;
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
   const cfg = () => vscode.workspace.getConfiguration("remoteBridge");
+
+  // Local HTTP intake: a device on the same network POSTs a task; we write it
+  // to the queue repo's pending dir and it runs on the next cycle.
+  server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/ping") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("ok");
+      return;
+    }
+    if (req.method === "POST" && req.url === "/task") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        try {
+          const task = JSON.parse(body || "{}");
+          if (!task.id || !task.type) throw new Error("task needs id and type");
+          const dir = path.join(String(cfg().get("repoPath") || ""), PENDING);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, `${task.id}.json`), JSON.stringify(task, null, 2));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, id: task.id }));
+        } catch (err) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
+        }
+      });
+      return;
+    }
+    // The device reads finished results locally (no GitHub needed on it)
+    if (req.method === "GET" && req.url === "/results") {
+      try {
+        const dir = path.join(String(cfg().get("repoPath") || ""), DONE);
+        fs.mkdirSync(dir, { recursive: true });
+        const names = fs.readdirSync(dir).filter(f => f.endsWith(".json"));
+        const out = names.map(n => {
+          try { return JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")); }
+          catch { return null; }
+        }).filter(Boolean);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ results: out }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ results: [], error: String(err && err.message || err) }));
+      }
+      return;
+    }
+    if (req.method === "POST" && req.url === "/consume") {
+      // delete listed result files after the device has read them
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        try {
+          const { ids } = JSON.parse(body || "{}");
+          const dir = path.join(String(cfg().get("repoPath") || ""), DONE);
+          (Array.isArray(ids) ? ids : []).forEach(id => {
+            const p = path.join(dir, `${id}.json`);
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+          });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        } catch (err) {
+          res.writeHead(400); res.end(JSON.stringify({ ok: false }));
+        }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const port = Number(cfg().get("port") || 31415);
+  server.listen(port, "0.0.0.0", () => {
+    console.log(`remoteBridge: task intake on :${port}`);
+  });
+
   const poll = async () => {
     try {
       await runCycle(cfg());
@@ -40,9 +114,15 @@ function activate(context) {
   const seconds = Math.max(5, Number(cfg().get("pollSeconds") || 15));
   timer = setInterval(poll, seconds * 1000);
   poll();
-  context.subscriptions.push({ dispose: () => timer && clearInterval(timer) });
+
+  context.subscriptions.push({
+    dispose: () => {
+      if (timer) clearInterval(timer);
+      if (server) server.close();
+    },
+  });
   vscode.window.showInformationMessage(
-    `Remote Bridge watching ${cfg().get("repoPath") || "(unset — set remoteBridge.repoPath)"}`
+    `Remote Bridge: repo=${cfg().get("repoPath") || "(unset)"} http=:${port}`
   );
 }
 

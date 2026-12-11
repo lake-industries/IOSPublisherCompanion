@@ -11,32 +11,25 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import {
-  getGitHubConfig,
-  setGitHubConfig,
-  putFile,
-  getFile,
-  listDir,
-  deleteFile,
-} from '../services/github';
+  getBridgeHost,
+  setBridgeHost,
+  ping,
+  submitTask,
+  fetchResults,
+  consumeResults,
+  BridgeResult,
+} from '../services/bridge';
 import { uuid } from '../utils/uuid';
 
-interface TaskResult {
-  id: string;
-  ok: boolean;
-  output: string;
-  model?: string;
-  finishedAt: string;
-}
-
 /**
- * Remote screen: send Copilot prompts and (allowlisted) shell commands to the
- * Mac via the git task-queue repo. The remote-bridge VS Code extension on the
- * Mac polls the repo, runs tasks, and pushes results back.
+ * Remote screen: send Copilot prompts, shell commands, and file edits to the
+ * Mac over the local network via the Remote Task Bridge (VS Code extension).
+ * No GitHub token on the phone - the Mac holds the credentials and handles
+ * all GitHub traffic.
  */
 const RemoteScreen: React.FC = () => {
-  const [token, setToken] = useState('');
-  const [repo, setRepo] = useState('');
-  const [configured, setConfigured] = useState(false);
+  const [host, setHost] = useState('');
+  const [connected, setConnected] = useState(false);
   const [checking, setChecking] = useState(true);
 
   const [prompt, setPrompt] = useState('');
@@ -45,94 +38,71 @@ const RemoteScreen: React.FC = () => {
   const [editFind, setEditFind] = useState('');
   const [editReplace, setEditReplace] = useState('');
   const [busy, setBusy] = useState(false);
-  const [results, setResults] = useState<TaskResult[]>([]);
+  const [results, setResults] = useState<BridgeResult[]>([]);
 
   useEffect(() => {
-    getGitHubConfig().then(cfg => {
-      if (cfg) {
-        setToken(cfg.token);
-        setRepo(cfg.repo);
-        setConfigured(true);
+    getBridgeHost().then(h => {
+      if (h) {
+        setHost(h);
+        ping(h).then(ok => setConnected(ok));
       }
       setChecking(false);
     });
   }, []);
 
-  // Poll for finished tasks while configured
+  // Poll for finished results while connected
   useEffect(() => {
-    if (!configured) return;
+    if (!connected || !host) return;
     let cancelled = false;
     const poll = async () => {
-      const cfg = await getGitHubConfig();
-      if (!cfg || cancelled) return;
-      const names = await listDir(cfg, 'tasks/done');
-      if (names.length === 0) return;
-      const fetched: TaskResult[] = [];
-      for (const name of names) {
-        const text = await getFile(cfg, `tasks/done/${name}`);
-        if (text) {
-          try {
-            fetched.push(JSON.parse(text));
-          } catch {
-            // skip malformed
-          }
-        }
-      }
-      if (fetched.length > 0 && !cancelled) {
-        setResults(prev => [...fetched, ...prev].slice(0, 30));
-        // clear them after reading
-        for (const name of names) {
-          await deleteFile(cfg, `tasks/done/${name}`, 'remote: consumed');
-        }
+      const got = await fetchResults(host);
+      if (got.length > 0 && !cancelled) {
+        setResults(prev => [...got, ...prev].slice(0, 30));
+        await consumeResults(host, got.map(r => r.id));
       }
     };
     poll();
-    const t = setInterval(poll, 8000);
+    const t = setInterval(poll, 5000);
     return () => {
       cancelled = true;
       clearInterval(t);
     };
-  }, [configured]);
+  }, [connected, host]);
 
-  const saveConfig = async () => {
-    if (!token.trim() || !repo.trim()) {
-      Alert.alert('Missing', 'Enter a GitHub token and the queue repo (owner/repo)');
+  const connect = async () => {
+    if (!host.trim()) {
+      Alert.alert('Missing', "Enter the Mac's address (e.g. 192.168.1.20:31415)");
       return;
     }
-    await setGitHubConfig(token.trim(), repo.trim());
-    setConfigured(true);
+    await setBridgeHost(host.trim());
+    const ok = await ping(host.trim());
+    setConnected(ok);
+    if (!ok) {
+      Alert.alert(
+        'Not reachable',
+        "Couldn't reach the bridge. Check the Mac is running VS Code with the Remote Task Bridge extension, on the same Wi-Fi, and the address/port is right (System Settings → Wi-Fi → your network for the Mac's IP)."
+      );
+    }
   };
 
-  const sendTask = async (type: 'chat' | 'shell' | 'edit', body: Record<string, string>) => {
-    const cfg = await getGitHubConfig();
-    if (!cfg) {
-      Alert.alert('Not configured', 'Set the GitHub token and queue repo first');
+  const send = async (type: 'chat' | 'shell' | 'edit', body: Record<string, string>) => {
+    const h = await getBridgeHost();
+    if (!h) {
+      Alert.alert('Not connected', "Set the Mac's bridge address first");
       return;
     }
     setBusy(true);
     const id = uuid().slice(0, 8);
-    const task = { id, type, ...body, createdAt: new Date().toISOString() };
-    let ok = false;
-    let errMsg = '';
     try {
-      ok = await putFile(
-        cfg,
-        `tasks/pending/${id}.json`,
-        JSON.stringify(task, null, 2),
-        `task ${id} (${type})`
-      );
-    } catch (e) {
-      errMsg = e instanceof Error ? e.message : String(e);
-    }
-    setBusy(false);
-    if (ok) {
+      await submitTask(h, { id, type, ...body, createdAt: new Date().toISOString() });
       if (type === 'chat') setPrompt('');
       else if (type === 'shell') setCommand('');
       else { setEditFile(''); setEditFind(''); setEditReplace(''); }
-      Alert.alert('Sent', 'Task queued. The Mac will pick it up on its next poll.');
-    } else {
-      Alert.alert('Failed', errMsg || 'Could not write the task to the repo. Check token/repo.');
+      Alert.alert('Sent', 'Task queued. The Mac will run it and results appear below.');
+    } catch (e) {
+      Alert.alert('Failed', e instanceof Error ? e.message : String(e));
     }
+    setBusy(false);
   };
 
   if (checking) {
@@ -143,7 +113,7 @@ const RemoteScreen: React.FC = () => {
     );
   }
 
-  if (!configured) {
+  if (!connected) {
     return (
       <ScrollView
         style={styles.container}
@@ -151,38 +121,28 @@ const RemoteScreen: React.FC = () => {
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.headerRow}>
-          <Text style={styles.title}>Connect the task queue</Text>
+          <Text style={styles.title}>Connect to the Mac</Text>
           <TouchableOpacity onPress={() => Keyboard.dismiss()}>
             <Text style={styles.doneBtn}>Done</Text>
           </TouchableOpacity>
         </View>
         <Text style={styles.help}>
-          Create a small private GitHub repo as the task queue, and a fine-grained
-          personal access token with Contents read/write on it. The Remote Task
-          Bridge VS Code extension on the Mac clones that repo and polls it.
+          On the Mac, run VS Code with the Remote Task Bridge extension and note its
+          address (System Settings → Wi-Fi → your network → the Mac's IP, plus the
+          bridge port, default 31415). Phone and Mac must share Wi-Fi.
         </Text>
-        <Text style={styles.label}>GitHub token (PAT)</Text>
+        <Text style={styles.label}>Mac bridge address (IP:port)</Text>
         <TextInput
           style={styles.input}
-          value={token}
-          onChangeText={setToken}
+          value={host}
+          onChangeText={setHost}
           autoCapitalize="none"
           autoCorrect={false}
-          secureTextEntry
-          placeholder="github_pat_..."
+          keyboardType="numbers-and-punctuation"
+          placeholder="192.168.1.20:31415"
           placeholderTextColor="#999"
         />
-        <Text style={styles.label}>Queue repo (owner/repo)</Text>
-        <TextInput
-          style={styles.input}
-          value={repo}
-          onChangeText={setRepo}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="you/ipc-task-queue"
-          placeholderTextColor="#999"
-        />
-        <TouchableOpacity style={styles.primaryBtn} onPress={saveConfig}>
+        <TouchableOpacity style={styles.primaryBtn} onPress={connect}>
           <Text style={styles.primaryBtnText}>Connect</Text>
         </TouchableOpacity>
       </ScrollView>
@@ -197,14 +157,12 @@ const RemoteScreen: React.FC = () => {
           <TouchableOpacity onPress={() => Keyboard.dismiss()} style={{ marginRight: 16 }}>
             <Text style={styles.doneBtn}>Done</Text>
           </TouchableOpacity>
-          <TouchableOpacity onPress={() => setConfigured(false)}>
+          <TouchableOpacity onPress={() => setConnected(false)}>
             <Text style={styles.link}>settings</Text>
           </TouchableOpacity>
         </View>
       </View>
-      <Text style={styles.help}>
-        Queue: {repo} — tasks are picked up by the Remote Task Bridge on the Mac.
-      </Text>
+      <Text style={styles.help}>Mac bridge: {host}</Text>
 
       <Text style={styles.label}>Copilot prompt</Text>
       <TextInput
@@ -212,17 +170,14 @@ const RemoteScreen: React.FC = () => {
         value={prompt}
         onChangeText={setPrompt}
         multiline
-        placeholder="e.g. Fix the lasso coordinate math in NodeLabScreen.tsx"
+        placeholder="e.g. Explain what the lasso gesture does in NodeLabScreen"
         placeholderTextColor="#999"
         onSubmitEditing={() => Keyboard.dismiss()}
       />
       <TouchableOpacity
         style={styles.primaryBtn}
         disabled={busy}
-        onPress={() => {
-          if (!prompt.trim()) return;
-          sendTask('chat', { prompt: prompt.trim() });
-        }}
+        onPress={() => prompt.trim() && send('chat', { prompt: prompt.trim() })}
       >
         <Text style={styles.primaryBtnText}>{busy ? 'Sending…' : 'Send to Copilot'}</Text>
       </TouchableOpacity>
@@ -240,15 +195,12 @@ const RemoteScreen: React.FC = () => {
       <TouchableOpacity
         style={styles.secondaryBtn}
         disabled={busy}
-        onPress={() => {
-          if (!command.trim()) return;
-          sendTask('shell', { command: command.trim() });
-        }}
+        onPress={() => command.trim() && send('shell', { command: command.trim() })}
       >
         <Text style={styles.secondaryBtnText}>{busy ? 'Sending…' : 'Run on Mac'}</Text>
       </TouchableOpacity>
 
-      <Text style={styles.label}>Edit a file on the Mac (find → replace, then commit+push)</Text>
+      <Text style={styles.label}>Edit a file on the Mac (find → replace, commit+push)</Text>
       <TextInput
         style={styles.input}
         value={editFile}
@@ -281,10 +233,10 @@ const RemoteScreen: React.FC = () => {
       <TouchableOpacity
         style={styles.secondaryBtn}
         disabled={busy}
-        onPress={() => {
-          if (!editFile.trim() || !editFind) return;
-          sendTask('edit', { file: editFile.trim(), find: editFind, replace: editReplace });
-        }}
+        onPress={() =>
+          editFile.trim() && editFind &&
+          send('edit', { file: editFile.trim(), find: editFind, replace: editReplace })
+        }
       >
         <Text style={styles.secondaryBtnText}>{busy ? 'Sending…' : 'Queue edit'}</Text>
       </TouchableOpacity>
@@ -329,7 +281,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#000',
   },
-  multiline: { minHeight: 80, textAlignVertical: 'top' },
+  multiline: { minHeight: 70, textAlignVertical: 'top' },
   primaryBtn: {
     backgroundColor: '#007AFF',
     borderRadius: 8,

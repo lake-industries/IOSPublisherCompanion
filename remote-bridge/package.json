@@ -41,6 +41,11 @@
           "type": "string",
           "default": "",
           "description": "Absolute path to the repo that 'edit' tasks modify (e.g. the app repo). Defaults to the queue repo."
+        },
+        "remoteBridge.port": {
+          "type": "number",
+          "default": 31415,
+          "description": "Local HTTP port the bridge listens on for task submissions from devices on the same network."
         }
       }
     }
