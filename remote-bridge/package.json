@@ -36,6 +36,11 @@
           "items": { "type": "string" },
           "default": ["git", "npm", "bundle", "pod"],
           "description": "Allowed command prefixes for shell tasks."
+        },
+        "remoteBridge.editRepoPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the repo that 'edit' tasks modify (e.g. the app repo). Defaults to the queue repo."
         }
       }
     }

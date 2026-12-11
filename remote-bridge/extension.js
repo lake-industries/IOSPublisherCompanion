@@ -91,6 +91,12 @@ async function runTask(task, cfg) {
       const out = await shell(String(task.command || ""), cfg);
       return out;
     }
+    if (task.type === "edit") {
+      // Replace `find` with `replace` in `file` within `repoPath` (defaults to
+      // the queue repo's parent workspace if set), commit, and push.
+      const out = await editFile(task, cfg);
+      return out;
+    }
     return { ...base, ok: false, output: `unknown task type: ${task.type}` };
   } catch (err) {
     return { ...base, ok: false, output: String(err && err.message || err) };
@@ -131,6 +137,47 @@ function shell(command, cfg) {
         });
       }
     );
+  });
+}
+
+function editFile(task, cfg) {
+  return new Promise((resolve) => {
+    const id = task.id;
+    const base = { id, finishedAt: new Date().toISOString() };
+    try {
+      const root = cfg.get("editRepoPath") || cfg.get("repoPath");
+      if (!root) {
+        resolve({ ...base, ok: false, output: "remoteBridge.editRepoPath not set" });
+        return;
+      }
+      const filePath = path.join(root, String(task.file || ""));
+      if (!fs.existsSync(filePath)) {
+        resolve({ ...base, ok: false, output: `file not found: ${task.file}` });
+        return;
+      }
+      const find = String(task.find ?? "");
+      const replace = String(task.replace ?? "");
+      if (!find) {
+        resolve({ ...base, ok: false, output: "edit task needs a non-empty 'find'" });
+        return;
+      }
+      const content = fs.readFileSync(filePath, "utf8");
+      if (!content.includes(find)) {
+        resolve({ ...base, ok: false, output: "find text not present in file" });
+        return;
+      }
+      fs.writeFileSync(filePath, content.split(find).join(replace), "utf8");
+      // commit + push the target repo
+      execFile("git", ["add", "-A"], { cwd: root }, () => {
+        execFile("git", ["commit", "-m", `remote-edit: ${task.file}`], { cwd: root }, () => {
+          execFile("git", ["push"], { cwd: root }, (err) => {
+            resolve({ ...base, ok: !err, output: err ? String(err.message) : `edited ${task.file}` });
+          });
+        });
+      });
+    } catch (err) {
+      resolve({ ...base, ok: false, output: String(err && err.message || err) });
+    }
   });
 }
 

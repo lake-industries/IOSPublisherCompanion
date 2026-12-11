@@ -41,6 +41,9 @@ const RemoteScreen: React.FC = () => {
 
   const [prompt, setPrompt] = useState('');
   const [command, setCommand] = useState('');
+  const [editFile, setEditFile] = useState('');
+  const [editFind, setEditFind] = useState('');
+  const [editReplace, setEditReplace] = useState('');
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<TaskResult[]>([]);
 
@@ -100,21 +103,15 @@ const RemoteScreen: React.FC = () => {
     setConfigured(true);
   };
 
-  const sendTask = async (type: 'chat' | 'shell', body: string) => {
+  const sendTask = async (type: 'chat' | 'shell' | 'edit', body: Record<string, string>) => {
     const cfg = await getGitHubConfig();
     if (!cfg) {
       Alert.alert('Not configured', 'Set the GitHub token and queue repo first');
       return;
     }
-    if (!body.trim()) return;
     setBusy(true);
     const id = uuid().slice(0, 8);
-    const task = {
-      id,
-      type,
-      ...(type === 'chat' ? { prompt: body.trim() } : { command: body.trim() }),
-      createdAt: new Date().toISOString(),
-    };
+    const task = { id, type, ...body, createdAt: new Date().toISOString() };
     const ok = await putFile(
       cfg,
       `tasks/pending/${id}.json`,
@@ -124,7 +121,8 @@ const RemoteScreen: React.FC = () => {
     setBusy(false);
     if (ok) {
       if (type === 'chat') setPrompt('');
-      else setCommand('');
+      else if (type === 'shell') setCommand('');
+      else { setEditFile(''); setEditFind(''); setEditReplace(''); }
       Alert.alert('Sent', 'Task queued. The Mac will pick it up on its next poll.');
     } else {
       Alert.alert('Failed', 'Could not write the task to the repo. Check token/repo.');
@@ -201,7 +199,10 @@ const RemoteScreen: React.FC = () => {
       <TouchableOpacity
         style={styles.primaryBtn}
         disabled={busy}
-        onPress={() => sendTask('chat', prompt)}
+        onPress={() => {
+          if (!prompt.trim()) return;
+          sendTask('chat', { prompt: prompt.trim() });
+        }}
       >
         <Text style={styles.primaryBtnText}>{busy ? 'Sending…' : 'Send to Copilot'}</Text>
       </TouchableOpacity>
@@ -219,9 +220,53 @@ const RemoteScreen: React.FC = () => {
       <TouchableOpacity
         style={styles.secondaryBtn}
         disabled={busy}
-        onPress={() => sendTask('shell', command)}
+        onPress={() => {
+          if (!command.trim()) return;
+          sendTask('shell', { command: command.trim() });
+        }}
       >
         <Text style={styles.secondaryBtnText}>{busy ? 'Sending…' : 'Run on Mac'}</Text>
+      </TouchableOpacity>
+
+      <Text style={styles.label}>Edit a file on the Mac (find → replace, then commit+push)</Text>
+      <TextInput
+        style={styles.input}
+        value={editFile}
+        onChangeText={setEditFile}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="file path, e.g. src/screens/NodeLabScreen.tsx"
+        placeholderTextColor="#999"
+      />
+      <TextInput
+        style={[styles.input, styles.multiline]}
+        value={editFind}
+        onChangeText={setEditFind}
+        multiline
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="find this text"
+        placeholderTextColor="#999"
+      />
+      <TextInput
+        style={[styles.input, styles.multiline]}
+        value={editReplace}
+        onChangeText={setEditReplace}
+        multiline
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="replace with this"
+        placeholderTextColor="#999"
+      />
+      <TouchableOpacity
+        style={styles.secondaryBtn}
+        disabled={busy}
+        onPress={() => {
+          if (!editFile.trim() || !editFind) return;
+          sendTask('edit', { file: editFile.trim(), find: editFind, replace: editReplace });
+        }}
+      >
+        <Text style={styles.secondaryBtnText}>{busy ? 'Sending…' : 'Queue edit'}</Text>
       </TouchableOpacity>
 
       <Text style={styles.label}>Results</Text>

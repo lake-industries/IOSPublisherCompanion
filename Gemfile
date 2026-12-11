@@ -15,3 +15,6 @@ gem 'logger'
 gem 'benchmark'
 gem 'mutex_m'
 gem 'nkf'
+
+# TestFlight CI (build/sign/upload on GitHub Actions)
+gem 'fastlane'
