@@ -1084,6 +1084,8 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
 
   // --- Lasso / drawing mode: circle nodes to multi-select, then bulk ops ---
   const [lassoMode, setLassoMode] = useState(false);
+  const lassoHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lassoHeld = useRef(false);
   const [lassoPath, setLassoPath] = useState<{ x: number; y: number }[]>([]);
   const [multiSelected, setMultiSelected] = useState<string[]>([]);
   const lassoRef = useRef<{ x: number; y: number }[]>([]);
@@ -1255,6 +1257,13 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     const armed = armedPinRef.current;
     if (armed) {
       assignPinToRef.current(armed, id);
+      return;
+    }
+    // In lasso mode, tapping a node toggles it in the multi-selection
+    if (lassoModeRef.current) {
+      setMultiSelected(prev =>
+        prev.includes(id) ? prev.filter(n => n !== id) : [...prev, id]
+      );
       return;
     }
     Keyboard.dismiss();
@@ -1534,10 +1543,32 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
         <Text style={styles.zoomPct}>{Math.round(zoom * 100)}%</Text>
       </TouchableOpacity>
 
-      {/* Lasso mode toggle (across from the pin menu) */}
+      {/* Lasso mode: quick tap toggles persistent draw mode; press-and-hold
+          enters draw mode only until release (momentary, easy canvas/draw
+          switching) */}
       <TouchableOpacity
         style={[styles.lassoToggle, lassoMode && styles.lassoToggleOn]}
+        onPressIn={() => {
+          // If a hold starts, it may become momentary mode
+          lassoHeld.current = false;
+          lassoHoldTimer.current = setTimeout(() => {
+            lassoHeld.current = true;
+            if (!lassoModeRef.current) setLassoMode(true);
+          }, 250);
+        }}
+        onPressOut={() => {
+          if (lassoHoldTimer.current) {
+            clearTimeout(lassoHoldTimer.current);
+            lassoHoldTimer.current = null;
+          }
+          if (lassoHeld.current) {
+            // Was held: momentary mode ends with the finger
+            lassoHeld.current = false;
+            setLassoMode(false);
+          }
+        }}
         onPress={() => {
+          if (lassoHeld.current) return; // hold handled it
           setLassoMode(m => !m);
           if (lassoMode) setMultiSelected([]);
         }}
