@@ -1325,26 +1325,32 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     return inside;
   };
 
+  // Convert a viewport-relative touch to canvas coords. The canvas View sits
+  // at the viewport's origin, translated by offset, then scaled about its own
+  // center (CANVAS_W/2, CANVAS_H/2 in canvas space, which maps to
+  // offset + center before scale). Invert that: subtract the canvas center's
+  // viewport position, divide by zoom, add the canvas center back.
+  const lassoPoint = (vx: number, vy: number): { x: number; y: number } => {
+    const z = zoomRef.current;
+    const off = offsetRef.current;
+    const cx = CANVAS_W / 2;
+    const cy = CANVAS_H / 2;
+    return {
+      x: cx + (vx - (off.x + cx)) / z,
+      y: cy + (vy - (off.y + cy)) / z,
+    };
+  };
+
   // The lasso gesture draws a freehand path on the canvas (canvas coords).
   const lassoGesture = useRef(
     Gesture.Pan()
       .runOnJS(true)
       .onStart(e => {
-        const z = zoomRef.current;
-        const off = offsetRef.current;
-        lassoRef.current = [{
-          x: CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z,
-          y: CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z,
-        }];
+        lassoRef.current = [lassoPoint(e.x, e.y)];
         setLassoPath([...lassoRef.current]);
       })
       .onUpdate(e => {
-        const z = zoomRef.current;
-        const off = offsetRef.current;
-        lassoRef.current.push({
-          x: CANVAS_W / 2 + (e.x - CANVAS_W / 2 - off.x) / z,
-          y: CANVAS_H / 2 + (e.y - CANVAS_H / 2 - off.y) / z,
-        });
+        lassoRef.current.push(lassoPoint(e.x, e.y));
         setLassoPath([...lassoRef.current]);
       })
       .onEnd(() => {
