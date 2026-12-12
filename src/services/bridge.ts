@@ -71,3 +71,76 @@ export async function consumeResults(host: string, ids: string[]): Promise<void>
     body: JSON.stringify({ ids }),
   }).catch(() => {});
 }
+
+// --- GitHub-issues transport (no local network, no token on the phone) ---
+
+const ISSUE_REPO_KEY = '@ipc_issue_repo'; // "owner/repo" of the queue repo
+
+export async function getIssueRepo(): Promise<string | null> {
+  return AsyncStorage.getItem(ISSUE_REPO_KEY);
+}
+export async function setIssueRepo(repo: string): Promise<void> {
+  await AsyncStorage.setItem(ISSUE_REPO_KEY, repo.trim().replace(/\/+$/, ''));
+}
+
+/** Open a pre-filled new-issue page in Safari. Login is Safari's session -
+ * the app holds no credential. */
+export function openIssue(repo: string, title: string, body: string): void {
+  const url =
+    `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}` +
+    `&body=${encodeURIComponent(body)}`;
+  // Linking is resolved at call site to keep this module importable in tests.
+  require('react-native').Linking.openURL(url);
+}
+
+export interface IssueResult {
+  number: number;
+  title: string;
+  answer: string | null; // the [remote-bridge] comment, if present
+  state: string;
+}
+
+/** Read queue-repo issues (public/unauthenticated). Returns recent issues
+ * with any [remote-bridge] answer comment. */
+export async function fetchIssueResults(repo: string): Promise<IssueResult[]> {
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${repo}/issues?state=all&per_page=20&sort=updated`,
+      { headers: { Accept: 'application/vnd.github+json' } }
+    );
+    if (!res.ok) return [];
+    const issues = await res.json();
+    if (!Array.isArray(issues)) return [];
+    const out: IssueResult[] = [];
+    for (const issue of issues) {
+      if (!issue.number) continue;
+      let answer: string | null = null;
+      if (issue.comments > 0) {
+        const cr = await fetch(
+          `https://api.github.com/repos/${repo}/issues/${issue.number}/comments`,
+          { headers: { Accept: 'application/vnd.github+json' } }
+        );
+        if (cr.ok) {
+          const comments = await cr.json();
+          if (Array.isArray(comments)) {
+            const bridge = comments.filter((c: any) =>
+              (c.body || '').startsWith('[remote-bridge]')
+            );
+            if (bridge.length > 0) {
+              answer = bridge[bridge.length - 1].body.replace('[remote-bridge]', '').trim();
+            }
+          }
+        }
+      }
+      out.push({
+        number: issue.number,
+        title: issue.title,
+        answer,
+        state: issue.state,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
