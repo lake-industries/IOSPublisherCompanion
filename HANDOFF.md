@@ -36,6 +36,37 @@ developed cross-machine with the goal of phone-driven development.
 - **No secrets in the repo or chat.** PATs live only in the Mac's git/gh
   credential store or the app's on-device AsyncStorage.
 
+## Gesture layer: what we tried and what breaks
+
+The Node Lab canvas (pan/pinch/node-drag/wiring/lasso) is the fragile part.
+Read this before touching `src/screens/NodeLabScreen.tsx` gestures.
+
+- **Gestures are `react-native-gesture-handler` v3**, JS-thread
+  (`runOnJS(true)`), memoized in `useMemo`/`useRef`. Recreating gesture
+  objects every render forces GestureDetector to re-prepare constantly -
+  the past slowdown. Keep them memoized; callbacks read refs.
+- **Reanimated UI-thread conversion was tried twice and reverted.** The
+  crashes came from worklets calling `runOnJS(per-render-closure)` and from
+  `blocksExternalGesture` between a JS-thread gesture and a UI-thread
+  gesture (cross-thread relations crash RNGH on mount). If reanimated is
+  revisited, the ONLY safe shape is: JS-thread gestures write shared values,
+  the transform reads them via `useAnimatedStyle`, no worklet→JS calls, no
+  cross-thread gesture relations. Parked until a clean isolated pass.
+- **Wire drawing**: begin on output-port touch-down; drop completes if the
+  drop point is inside an input port's rect (inputPortRects, matched to the
+  aura bars). Tap-to-arm + tap-to-complete also works. Self-loops rejected.
+- **Pinch is center-anchored** (viewport center). Focal-point anchoring was
+  tried and caused pan-during-pinch drift. Modal pinch (anchor lock +
+  hysteresis) is the logged future spec, not implemented.
+- **Lasso**: canvas gesture swaps to the lasso pan when lasso mode is on.
+  Trail draws in screen space; hit test in canvas space.
+- **Selection**: tap selects (constant-width border, no layout shift); node
+  pan drags on move when selected. Selection changes are suppressed while a
+  wire is active.
+- **Pins** are assignment-only (spawn from the palette, attach via
+  attachedTo, hold-drag to reassign/delete). No free-floating pins, no
+  delete chip.
+
 ## Where things live
 
 - `src/schema/graphSchema.ts` — node registry, parser, evaluator (the brain)
