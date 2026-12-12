@@ -46,6 +46,16 @@
           "type": "number",
           "default": 31415,
           "description": "Local HTTP port the bridge listens on for task submissions from devices on the same network."
+        },
+        "remoteBridge.issueRepo": {
+          "type": "string",
+          "default": "",
+          "description": "owner/repo of the queue repo to poll for issue-based tasks (no local network needed)."
+        },
+        "remoteBridge.issuePollSeconds": {
+          "type": "number",
+          "default": 30,
+          "description": "How often to poll the queue repo for new issue tasks."
         }
       }
     }

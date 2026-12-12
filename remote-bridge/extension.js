@@ -115,9 +115,24 @@ function activate(context) {
   timer = setInterval(poll, seconds * 1000);
   poll();
 
+  // GitHub-issues task source: the phone posts a task as an issue on the
+  // queue repo (via Safari login, no app token), the bridge runs it and
+  // comments the result back. No local network required.
+  const issueCfg = () => vscode.workspace.getConfiguration("remoteBridge");
+  const issuePoll = async () => {
+    try {
+      await runIssueCycle(issueCfg());
+    } catch (err) {
+      console.error("remoteBridge: issue cycle error", err);
+    }
+  };
+  const issueSeconds = Math.max(15, Number(cfg().get("issuePollSeconds") || 30));
+  const issueTimer = setInterval(issuePoll, issueSeconds * 1000);
+
   context.subscriptions.push({
     dispose: () => {
       if (timer) clearInterval(timer);
+      clearInterval(issueTimer);
       if (server) server.close();
     },
   });
@@ -155,6 +170,67 @@ async function runCycle(cfg) {
   await git(repoPath, ["add", "-A"]);
   await git(repoPath, ["commit", "-m", `remote-bridge: ${files.length} task(s)`]);
   await git(repoPath, ["push"]);
+}
+
+async function runIssueCycle(cfg) {
+  const repo = cfg.get("issueRepo"); // "owner/repo" of the queue repo
+  if (!repo) return;
+  // open issues not yet handled (label-free, we track by commenting)
+  const issues = await ghJson(["issue", "list", "--repo", repo, "--state", "open", "--json", "number,title,body,comments"]);
+  if (!Array.isArray(issues)) return;
+  for (const issue of issues) {
+    // skip if we already answered (our marker comment)
+    const answered = (issue.comments || []).some(c => (c.body || "").startsWith("[remote-bridge]"));
+    if (answered) continue;
+    const task = parseIssueTask(issue);
+    if (!task) continue;
+    const result = await runTask(task, cfg);
+    const comment = `[remote-bridge] ${result.ok ? "ok" : "error"}\n\n${result.output || ""}`;
+    await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", comment]);
+    await gh(["issue", "close", String(issue.number), "--repo", repo]);
+  }
+}
+
+// Issue title is the command shorthand; body carries the payload.
+//   title: "chat: <prompt>"  (body optional extra context)
+//   title: "shell: <command>"
+//   title: "edit: <file>"  body: JSON {find, replace}
+function parseIssueTask(issue) {
+  const title = String(issue.title || "");
+  const body = String(issue.body || "");
+  const m = title.match(/^(chat|shell|edit)\s*:\s*(.*)$/is);
+  if (!m) return null;
+  const kind = m[1].toLowerCase();
+  const payload = m[2].trim();
+  if (kind === "chat") return { id: `issue-${issue.number}`, type: "chat", prompt: [payload, body].filter(Boolean).join("\n\n") };
+  if (kind === "shell") return { id: `issue-${issue.number}`, type: "shell", command: payload };
+  if (kind === "edit") {
+    try {
+      const spec = JSON.parse(body);
+      return { id: `issue-${issue.number}`, type: "edit", file: payload, find: spec.find, replace: spec.replace };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function gh(args) {
+  return new Promise((resolve) => {
+    execFile("gh", args, {}, (err, stdout, stderr) => {
+      if (err) console.error(`remoteBridge gh ${args[0]}:`, stderr || err.message);
+      resolve({ err, stdout, stderr });
+    });
+  });
+}
+
+function ghJson(args) {
+  return new Promise((resolve) => {
+    execFile("gh", args, { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err) { resolve(null); return; }
+      try { resolve(JSON.parse(stdout)); } catch { resolve(null); }
+    });
+  });
 }
 
 async function runTask(task, cfg) {

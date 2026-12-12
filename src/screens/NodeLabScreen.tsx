@@ -1089,6 +1089,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const [lassoPath, setLassoPath] = useState<{ x: number; y: number }[]>([]);
   const [multiSelected, setMultiSelected] = useState<string[]>([]);
   const lassoRef = useRef<{ x: number; y: number }[]>([]);
+  const lassoScreenRef = useRef<{ x: number; y: number }[]>([]);
   const lassoModeRef = useRef(false);
   lassoModeRef.current = lassoMode;
   const multiSelectedRef = useRef(multiSelected);
@@ -1325,37 +1326,43 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     return inside;
   };
 
-  // Convert a viewport-relative touch to canvas coords. The canvas View sits
-  // at the viewport's origin, translated by offset, then scaled about its own
-  // center (CANVAS_W/2, CANVAS_H/2 in canvas space, which maps to
-  // offset + center before scale). Invert that: subtract the canvas center's
-  // viewport position, divide by zoom, add the canvas center back.
+  // Convert a viewport-relative touch to canvas coords. The canvas View's
+  // top-left sits at `offset` in the viewport and it's scaled about its own
+  // center (cx,cy). On screen the canvas center lands at offset + center*z.
   const lassoPoint = (vx: number, vy: number): { x: number; y: number } => {
     const z = zoomRef.current;
     const off = offsetRef.current;
     const cx = CANVAS_W / 2;
     const cy = CANVAS_H / 2;
+    const scrCx = off.x + cx * z;
+    const scrCy = off.y + cy * z;
     return {
-      x: cx + (vx - (off.x + cx)) / z,
-      y: cy + (vy - (off.y + cy)) / z,
+      x: cx + (vx - scrCx) / z,
+      y: cy + (vy - scrCy) / z,
     };
   };
 
   // The lasso gesture draws a freehand path on the canvas (canvas coords).
+  // Lasso keeps two parallel tracks: screen points (for drawing the trail,
+  // which renders in untransformed viewport space) and canvas points (for the
+  // polygon hit test against node positions).
   const lassoGesture = useRef(
     Gesture.Pan()
       .runOnJS(true)
       .onStart(e => {
         lassoRef.current = [lassoPoint(e.x, e.y)];
-        setLassoPath([...lassoRef.current]);
+        lassoScreenRef.current = [{ x: e.x, y: e.y }];
+        setLassoPath([...lassoScreenRef.current]);
       })
       .onUpdate(e => {
         lassoRef.current.push(lassoPoint(e.x, e.y));
-        setLassoPath([...lassoRef.current]);
+        lassoScreenRef.current.push({ x: e.x, y: e.y });
+        setLassoPath([...lassoScreenRef.current]);
       })
       .onEnd(() => {
         const poly = lassoRef.current;
         lassoRef.current = [];
+        lassoScreenRef.current = [];
         setLassoPath([]);
         if (poly.length > 4) {
           const hit = graphRef.current.nodes
