@@ -112,6 +112,33 @@ Verified against the live queue repo (ipc-task-queue issues #1–#6):
 - **Chat tier is separate**: near-term = Copilot Chat in the GitHub
   mobile/web app; target = in-app chat surface (below).
 
+## Remote audio processing (evaluated Dec 2025 — feasible)
+
+Live audio between phone and a remote machine (incl. a TouchDesigner rig)
+as future audio in/out nodes:
+
+- **Outbound is nearly free today**: the mic capture callback already
+  hands us raw PCM16 chunks in JS — streaming them over a WebSocket (RN
+  built-in, no new native deps) to a remote processor is a small step.
+  Node shape: `netout` sink (params: host/port or room).
+- **Inbound**: receive PCM/encoded audio → decode/queue into
+  AudioBufferSourceNodes → chain into gain/filter like any source.
+  Node shape: `netin` source with an audio `out` port. Needs a small
+  jitter buffer to hide chunk gaps.
+- **Full-duplex loop**: phone mic → remote processing (TD, Pi, anything)
+  → phone speaker. That IS the "remote machine as an effect rack" loop.
+- **Streaming chain signals (osc/sampler output), not just mic**, needs
+  an audio tap (AudioWorklet/ScriptProcessor-class) in
+  react-native-audio-api — UNVERIFIED whether the lib exposes one. If
+  not: bounce-to-buffer then stream (not live), or a native module.
+- **WebRTC is the upgrade path**: react-native-webrtc is mature, gives
+  Opus + jitter/echo handling + NAT traversal (works off-LAN). TD 2023+
+  has WebRTC DATs, so phone↔TD directly is on the table. Disable echo
+  cancellation for music use. Latency: ~40-80ms LAN, fine for
+  effects/ambient, not tight monitoring.
+- Order: PCM-over-WebSocket on LAN first (simplest, no deps), WebRTC
+  when WAN/robustness matters.
+
 ## TouchDesigner translation — evaluation + foundation (Dec 2025)
 
 - **`.toe`/`.tox` are binary/proprietary** — no direct file translation.
