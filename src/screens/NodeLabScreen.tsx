@@ -1425,6 +1425,103 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
     setMultiSelected([]);
   }, []);
 
+  // Condense the multi-selection into a custom node type: the selected
+  // nodes become the type's internal graph, boundary `input`/`output`
+  // nodes are synthesized for each crossing wire, the selection is
+  // replaced by one instance of the new type, and the type is registered
+  // in the graph's customTypes (so it appears in the toolbar).
+  const condenseSelection = useCallback(() => {
+    const ids = new Set(multiSelectedRef.current);
+    if (ids.size < 2) return;
+    setGraph(prev => {
+      const sel = prev.nodes.filter(n => ids.has(n.id));
+      const internalEdges = prev.edges.filter(e => ids.has(e.from) && ids.has(e.to));
+      const crossingIn = prev.edges.filter(e => !ids.has(e.from) && ids.has(e.to));
+      const crossingOut = prev.edges.filter(e => ids.has(e.from) && !ids.has(e.to));
+
+      // Boundary ports: one per distinct (target node, toPort) for inputs,
+      // (source node, fromPort) for outputs.
+      const inPorts: { portId: string; toNode: string; toPort: string; extFrom: string; extFromPort: string; extEdgeId: string }[] = [];
+      crossingIn.forEach(e => {
+        const portId = `in${inPorts.length}`;
+        inPorts.push({ portId, toNode: e.to, toPort: e.toPort, extFrom: e.from, extFromPort: e.fromPort ?? 'out', extEdgeId: e.id });
+      });
+      const outPorts: { portId: string; fromNode: string; fromPort: string; extTo: string; extToPort: string; extEdgeId: string }[] = [];
+      crossingOut.forEach(e => {
+        const portId = `out${outPorts.length}`;
+        outPorts.push({ portId, fromNode: e.from, fromPort: e.fromPort ?? 'out', extTo: e.to, extToPort: e.toPort, extEdgeId: e.id });
+      });
+
+      const kindId = `sub${uuid().slice(0, 6)}`;
+      // Internal graph: selected nodes + boundary nodes
+      const innerNodes = [
+        ...sel.map(n => ({ ...n })),
+        ...inPorts.map((p, i) => ({
+          id: `__in_${p.portId}`, kind: 'input', x: -140, y: i * 90,
+          params: { port: p.portId }, label: p.portId,
+        })),
+        ...outPorts.map((p, i) => ({
+          id: `__out_${p.portId}`, kind: 'output', x: 500, y: i * 90,
+          params: { port: p.portId }, label: p.portId,
+        })),
+      ];
+      const innerEdges = [
+        ...internalEdges,
+        ...inPorts.map(p => ({
+          id: `__e_${p.portId}`, from: `__in_${p.portId}`, fromPort: 'out',
+          to: p.toNode, toPort: p.toPort,
+        })),
+        ...outPorts.map(p => ({
+          id: `__e_${p.portId}`, from: p.fromNode, fromPort: p.fromPort,
+          to: `__out_${p.portId}`, toPort: 'v',
+        })),
+      ];
+
+      const cx = sel.reduce((s, n) => s + n.x, 0) / sel.length;
+      const cy = sel.reduce((s, n) => s + n.y, 0) / sel.length;
+
+      const typeDef = {
+        kind: kindId,
+        title: `Subgraph ${kindId.slice(-4)}`,
+        family: 'custom' as const,
+        inputs: inPorts.map(p => ({ id: p.portId, label: p.portId })),
+        outputs: outPorts.map(p => ({ id: p.portId, label: p.portId })),
+        graph: { nodes: innerNodes, edges: innerEdges },
+      };
+
+      const instanceId = uuid().slice(0, 8);
+      const instance = {
+        id: instanceId, kind: kindId, x: cx, y: cy,
+        params: {}, label: typeDef.title,
+      };
+
+      const crossingIds = new Set([...crossingIn, ...crossingOut].map(e => e.id));
+      const next = {
+        ...prev,
+        nodes: [
+          ...prev.nodes.filter(n => !ids.has(n.id) && !(n.kind === 'pin' && n.attachedTo && ids.has(n.attachedTo))),
+          instance,
+        ],
+        edges: [
+          ...prev.edges.filter(e => !ids.has(e.from) && !ids.has(e.to) && !crossingIds.has(e.id)),
+          // Reattach external wires to the instance's boundary ports
+          ...inPorts.map(p => ({
+            id: p.extEdgeId, from: p.extFrom, fromPort: p.extFromPort,
+            to: instanceId, toPort: p.portId,
+          })),
+          ...outPorts.map(p => ({
+            id: p.extEdgeId, from: instanceId, fromPort: p.portId,
+            to: p.extTo, toPort: p.extToPort,
+          })),
+        ],
+        customTypes: [...(prev.customTypes ?? []), typeDef],
+      };
+      commitRef.current(next);
+      return next;
+    });
+    setMultiSelected([]);
+  }, []);
+
   return (
     <KeyboardAvoidingView
       style={styles.editorContainer}
@@ -1625,6 +1722,9 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
           )}
           <TouchableOpacity style={[styles.multiBtn, styles.multiBtnDanger]} onPress={bulkDelete}>
             <Text style={styles.multiBtnTextDanger}>Delete</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.multiBtn} onPress={condenseSelection}>
+            <Text style={styles.multiBtnText}>Make Type</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.multiBtn} onPress={() => setMultiSelected([])}>
             <Text style={styles.multiBtnText}>Clear</Text>

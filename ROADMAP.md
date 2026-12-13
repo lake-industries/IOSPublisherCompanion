@@ -361,14 +361,23 @@ as future audio in/out nodes:
   graph's own schema + registry) is a plausible direction once the
   product has users who aren't its developer. Placeholder, not planned.
 - **Type packs** (share custom types; namespacing later).
-- **Subgraphs-as-custom-types** — DONE (initial, Dec 2025): a saved graph
-  embeds in a NodeKindDef as `graph` and evaluates as one node (boundary
+- **Subgraphs-as-custom-types** — DONE (Dec 2025): a saved graph embeds
+  in a NodeKindDef as `graph` and evaluates as one node (boundary
   `input`/`output` kinds by port id; recursive evaluation; per-instance
-  isolation tested). Condense-in-editor UX (select nodes → "make type")
-  and the collapsed-node-as-subgraph-view are the follow-ups.
+  isolation tested). Condense-in-editor UX is also DONE: lasso-select →
+  "Make Type" synthesizes boundary ports from crossing wires, registers
+  the type in customTypes (appears in toolbar), and replaces the
+  selection with one instance, external wires reattached. The
+  collapsed-node-as-subgraph-view (zoom into a condensed node to edit
+  its internals) is the remaining follow-up.
 - **Graph transfer without rebuild** — DONE (initial): bridge serves
   `<queue repo>/graphs/*.json` (GET /graphs, GET /graphs/<file>);
   Projects screen lists + pulls them as projects when a bridge host is
   set. Demo "Subgraph Demo" hosted on the PC bridge.
+- **Local bridge connect failure (open)**: phone Safari pings the PC
+  bridge fine but the app's connect fails silently. ATS is configured
+  (NSAllowsLocalNetworking true). Suspects: iOS local-network permission
+  prompt denied at some point (Settings → app → Local Network), or
+  port/UX confusion. Next build's ping error detail will name it.
 - **Two-way Swift editing** (editable Swift with a bridge back to the
   graph; large, later).
