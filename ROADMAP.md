@@ -73,8 +73,13 @@ working sessions. Newest context at top of each section.
    (transform; osc→gain→audioout chains route through a native GainNode;
    wired `level` input overrides the param, live-updated) and
    `audiosession` (config; sampleRate/channels drive mic capture init).
+   `sampler` added too (rec/play pulse inputs + card buttons; captures mic
+   PCM in-memory, decodes via a synthesized WAV, routes like osc; `state`
+   output 0/1/2). "Hand Sampler" example graph bundles with the build
+   (Projects → "+ Example" → transfer to any device, no network).
    REMAINING: route selection (needs a lib that exposes AVAudioSession
-   route control); user-defined software integration into device family.
+   route control); sample persistence (buffers are in-memory only);
+   user-defined software integration into device family.
 5. **Buttery perf pass** — reanimated, but ONLY the canvas transform reads
    shared values; JS gesture logic untouched; no worklet→JS callbacks, no
    cross-thread gesture relations. Isolated, single-purpose, revertible.
@@ -153,6 +158,11 @@ Verified against the live queue repo (ipc-task-queue issues #1–#6):
   extends to carry conversation state, or chat needs its own sync
   document. This is the "chat feel" endgame — device-specific chats must
   not stay siloed per surface.
+- **Multi-user testing pool** — allow trusted users to run
+  device-testing passes depending on availability (test builds broadcast
+  to a small pool; whoever is free validates). Fits the "user walks away,
+  development continues" model: testing becomes distributable too.
+  TestFlight external testers is the natural vehicle. Later.
 - **Type packs** (share custom types; namespacing later).
 - **Subgraphs-as-custom-types** (a group of nodes becomes a reusable node).
 - **Two-way Swift editing** (editable Swift with a bridge back to the

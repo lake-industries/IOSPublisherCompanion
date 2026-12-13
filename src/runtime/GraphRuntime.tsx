@@ -19,6 +19,31 @@ import { parseProfiles, defaultMode } from '../schema/scheduler';
 import AudioRecord from 'react-native-audio-record';
 import { AudioContext } from 'react-native-audio-api';
 
+/** Wrap raw PCM16 mono samples in a minimal WAV container (for decodeAudioData). */
+function pcmToWav(pcm: Int16Array, sampleRate: number): ArrayBuffer {
+  const dataSize = pcm.length * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const v = new DataView(buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  v.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  v.setUint32(16, 16, true); // PCM chunk size
+  v.setUint16(20, 1, true); // PCM format
+  v.setUint16(22, 1, true); // mono
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true); // byte rate
+  v.setUint16(32, 2, true); // block align
+  v.setUint16(34, 16, true); // bits
+  writeStr(36, 'data');
+  v.setUint32(40, dataSize, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, pcm[i], true);
+  return buffer;
+}
+
 interface GraphRuntimeProps {
   schema: GraphSchema;
   /** false in fullscreen simulation: no companion chrome at all */
@@ -45,12 +70,19 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const oscRefs = useRef<Record<string, any>>({});
   // gain node id -> native GainNode (live-updated from evaluated values)
   const gainRefs = useRef<Record<string, any>>({});
+  // sampler node id -> 0 empty, 1 recording, 2 ready (state so cards + evaluator see it)
+  const [samplerState, setSamplerState] = useState<Record<string, number>>({});
+  // sampler node id -> captured PCM16 samples (in-memory; not persisted)
+  const sampleBuffers = useRef<Record<string, Int16Array>>({});
+  const sampleRateRef = useRef(44100);
+  // active sampler recording: target node + chunks until endAt
+  const recRef = useRef<{ nodeId: string; chunks: Int16Array[]; endAt: number } | null>(null);
   // Log sink traces: nodeId -> recent entries (capped)
   const [logs, setLogs] = useState<Record<string, { value: unknown; at: number }[]>>({});
 
   const runtimeState: GraphRuntimeState = useMemo(
-    () => ({ pulses, taps, texts, held, audio }),
-    [pulses, taps, texts, held, audio]
+    () => ({ pulses, taps, texts, held, audio, sampler: samplerState }),
+    [pulses, taps, texts, held, audio, samplerState]
   );
   const { values, held: nextHeld, issues, timing } = useMemo(
     () => evaluateGraph(schema, runtimeState),
@@ -135,15 +167,20 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const audioOutNodes = schema.nodes.filter(n => n.kind === 'audioout');
   const oscNodes = schema.nodes.filter(n => n.kind === 'osc');
   const gainNodes = schema.nodes.filter(n => n.kind === 'gain');
+  const samplerNodes = schema.nodes.filter(n => n.kind === 'sampler');
   // Audio Session node configures capture (rate/channels); absent = defaults.
   const audioSessionNode = schema.nodes.find(n => n.kind === 'audiosession');
   useEffect(() => {
-    if (audioNodes.length === 0 || audioActive.current) return;
+    // Capture runs when any audio consumer exists: level meters (audioin)
+    // or samplers (recording source).
+    if ((audioNodes.length === 0 && samplerNodes.length === 0) || audioActive.current) return;
     audioActive.current = true;
     const sr = audioSessionNode?.params?.sampleRate;
     const ch = audioSessionNode?.params?.channels;
+    const sampleRate = typeof sr === 'number' && sr > 0 ? sr : 44100;
+    sampleRateRef.current = sampleRate;
     AudioRecord.init({
-      sampleRate: typeof sr === 'number' && sr > 0 ? sr : 44100,
+      sampleRate,
       channels: typeof ch === 'number' && ch > 0 ? ch : 1,
       bitsPerSample: 16,
       wavFile: 'ipc-audio.wav',
@@ -166,6 +203,27 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           });
           return next;
         });
+        // Sampler recording: accumulate raw PCM until the max-duration cutoff
+        const rec = recRef.current;
+        if (rec) {
+          const count = bin.length >> 1;
+          const chunk = new Int16Array(count);
+          for (let i = 0; i < count; i++) {
+            const s = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+            chunk[i] = s > 32767 ? s - 65536 : s;
+          }
+          rec.chunks.push(chunk);
+          if (Date.now() >= rec.endAt) {
+            recRef.current = null;
+            let total = 0;
+            rec.chunks.forEach(c => { total += c.length; });
+            const buf = new Int16Array(total);
+            let off = 0;
+            rec.chunks.forEach(c => { buf.set(c, off); off += c.length; });
+            sampleBuffers.current[rec.nodeId] = buf;
+            setSamplerState(prev => ({ ...prev, [rec.nodeId]: 2 }));
+          }
+        }
       } catch {
         // ignore malformed chunks
       }
@@ -181,10 +239,10 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   // Osc tone: driven imperatively by the tap toggle, not by an effect, so
   // there is no update loop. An osc sounds while it's On AND wired to an
   // Audio Out node, either directly or through a Gain node.
-  // Returns the gain node between this osc and an audio-out, if any.
-  const gainInChain = (oscId: string): GraphNode | null => {
+  // Returns the gain node between this node and an audio-out, if any.
+  const gainInChain = (nodeId: string): GraphNode | null => {
     for (const e of schema.edges) {
-      if (e.from !== oscId) continue;
+      if (e.from !== nodeId) continue;
       const g = gainNodes.find(gn => gn.id === e.to);
       if (g && schema.edges.some(e2 => e2.from === g.id && audioOutNodes.some(o => o.id === e2.to))) {
         return g;
@@ -241,6 +299,77 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       const gn = gainRefs.current[g.id];
       if (!gn) return;
       try { gn.gain.value = gainLevelFor(g); } catch {}
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values, schema]);
+
+  // --- Sampler ---
+  // Record: capture mic PCM into the node's buffer for up to maxSec.
+  // One recording at a time (single mic stream).
+  const startSamplerRec = (n: GraphNode) => {
+    if (recRef.current) return;
+    const maxSec = typeof n.params?.maxSec === 'number' && n.params.maxSec > 0 ? n.params.maxSec : 3;
+    recRef.current = { nodeId: n.id, chunks: [], endAt: Date.now() + maxSec * 1000 };
+    setSamplerState(prev => ({ ...prev, [n.id]: 1 }));
+  };
+
+  // Play: decode the captured buffer and route it like an osc (direct to
+  // destination, or through a chained gain node). Requires a wire path to
+  // an audio-out, same rule as osc.
+  const playSample = (n: GraphNode) => {
+    const pcm = sampleBuffers.current[n.id];
+    if (!pcm || pcm.length === 0) return;
+    const directOut = schema.edges.some(e => e.from === n.id && audioOutNodes.some(o => o.id === e.to));
+    const chainGain = gainInChain(n.id);
+    if (!directOut && !chainGain) return;
+    try {
+      if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
+      const ctx = audioCtxRef.current;
+      const wav = pcmToWav(pcm, sampleRateRef.current);
+      const finish = (buf: any) => {
+        try {
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          if (chainGain) {
+            let gn = gainRefs.current[chainGain.id];
+            if (!gn) {
+              gn = ctx.createGain();
+              gn.gain.value = gainLevelFor(chainGain);
+              gn.connect(ctx.destination);
+              gainRefs.current[chainGain.id] = gn;
+            }
+            src.connect(gn);
+          } else {
+            src.connect(ctx.destination);
+          }
+          src.start();
+        } catch {
+          // playback unavailable
+        }
+      };
+      const decoded = ctx.decodeAudioData(wav);
+      if (decoded && typeof decoded.then === 'function') {
+        decoded.then(finish).catch(() => {});
+      }
+    } catch {
+      // audio engine unavailable
+    }
+  };
+
+  // Wired pulses: a rising serial on a sampler's rec/play input fires it.
+  // Guards make this converge: state changes re-run the effect but serials
+  // are unchanged, so no action repeats.
+  const samplerPulseSeen = useRef<Record<string, { rec: number; play: number }>>({});
+  useEffect(() => {
+    samplerNodes.forEach(n => {
+      const seen = samplerPulseSeen.current[n.id] ?? { rec: 0, play: 0 };
+      const recEdge = schema.edges.find(e => e.to === n.id && e.toPort === 'rec');
+      const playEdge = schema.edges.find(e => e.to === n.id && e.toPort === 'play');
+      const recVal = recEdge ? toNumber(values[recEdge.from] ?? 0) : 0;
+      const playVal = playEdge ? toNumber(values[playEdge.from] ?? 0) : 0;
+      if (recVal > seen.rec) { seen.rec = recVal; startSamplerRec(n); }
+      if (playVal > seen.play) { seen.play = playVal; playSample(n); }
+      samplerPulseSeen.current[n.id] = seen;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [values, schema]);
@@ -427,6 +556,33 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     );
   };
 
+  // Sampler: REC/PLAY card; also triggerable via wired pulses
+  const renderSampler = (n: GraphNode) => {
+    const st = samplerState[n.id] ?? 0;
+    const secs = (sampleBuffers.current[n.id]?.length ?? 0) / sampleRateRef.current;
+    const wired = schema.edges.some(e => e.from === n.id);
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <Text style={styles.audioLabel}>{n.label ?? 'Sampler'}</Text>
+        <Text style={styles.oscState}>
+          {st === 1 ? '● recording…' : st === 2 ? `ready · ${secs.toFixed(1)}s` : 'empty'}
+          {wired ? '' : ' · (wire out to audio-out)'}
+        </Text>
+        <View style={styles.samplerBtns}>
+          <TouchableOpacity style={styles.samplerBtn} onPress={() => startSamplerRec(n)}>
+            <Text style={styles.samplerBtnText}>REC</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.samplerBtn, st !== 2 && styles.samplerBtnDim]}
+            onPress={() => playSample(n)}
+          >
+            <Text style={styles.samplerBtnText}>PLAY</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  };
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -443,6 +599,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     oscNodes.length === 0 &&
     audioOutNodes.length === 0 &&
     gainNodes.length === 0 &&
+    samplerNodes.length === 0 &&
     outputs.length === 0;
 
   return (
@@ -468,6 +625,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {audioNodesForRender.map(renderAudio)}
           {oscNodes.map(renderOsc)}
           {gainNodes.map(renderGain)}
+          {samplerNodes.map(renderSampler)}
           {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
         </View>
@@ -480,6 +638,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {audioNodesForRender.map(renderAudio)}
           {oscNodes.map(renderOsc)}
           {gainNodes.map(renderGain)}
+          {samplerNodes.map(renderSampler)}
           {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
@@ -654,6 +813,25 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#333',
     fontFamily: 'Courier New',
+  },
+  samplerBtns: {
+    flexDirection: 'row',
+    marginTop: 6,
+  },
+  samplerBtn: {
+    backgroundColor: '#007AFF',
+    borderRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    marginRight: 8,
+  },
+  samplerBtnDim: {
+    backgroundColor: '#9bbfe8',
+  },
+  samplerBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
   },
   outputCard: {
     backgroundColor: '#f5f9ff',

@@ -284,6 +284,25 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// AVAudioSession configuration (route/rate)',
   },
+  sampler: {
+    kind: 'sampler',
+    title: 'Sampler',
+    family: 'source',
+    inputs: [
+      { id: 'rec', label: 'Record (pulse)', signal: 'pulse' },
+      { id: 'play', label: 'Play (pulse)', signal: 'pulse' },
+    ],
+    outputs: [
+      { id: 'out', label: 'Audio Out' },
+      { id: 'state', label: 'State (0 empty, 1 rec, 2 ready)' },
+    ],
+    params: [
+      { id: 'maxSec', type: 'number', label: 'Max seconds', default: 3 },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// records mic to a buffer on rec pulse; plays on play pulse',
+  },
   label: {
     kind: 'label',
     title: 'Label',
@@ -745,6 +764,8 @@ export interface GraphRuntimeState {
   held?: Record<string, HeldState>;
   /** audioin node id -> recent amplitude readings (series) */
   audio?: Record<string, number[]>;
+  /** sampler node id -> 0 empty, 1 recording, 2 ready */
+  sampler?: Record<string, number>;
 }
 
 /**
@@ -1020,6 +1041,11 @@ export function evaluateGraph(
       case 'audioout':
         // Sink: value is whatever is wired in (not displayed)
         result = inputOf(nodeId, 'in', visiting);
+        break;
+      case 'sampler':
+        // Audio buffer lives in the runtime; `state` reports 0/1/2
+        // (empty/recording/ready), `out` carries no numeric value.
+        result = outPort === 'state' ? (runtime?.sampler?.[nodeId] ?? 0) : 0;
         break;
       default: {
         const def = defForGraph(graph, node.kind);

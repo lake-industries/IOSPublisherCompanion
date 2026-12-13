@@ -23,8 +23,20 @@ developed cross-machine with the goal of phone-driven development.
 - **File encoding**: source files must be UTF-8 (no BOM). A PowerShell `>`
   redirect writes UTF-16 and Hermes/Metro fail with "cannot read property
   'current' of undefined". If that error appears mysteriously, check encoding.
-- **Node on this PC is v8** (too old for RN 0.88) — tests/jest/typecheck run
-  on the Mac, not here.
+- **Node on this PC**: v8 was just the active nvm-for-Windows version
+  (nvm4w is installed; reason for pinning to 8 forgotten). Node 22.14.0 is
+  now installed alongside via `nvm install 22.14.0` but NOT switched —
+  invoke it explicitly:
+  `& "C:\Users\Sean\AppData\Local\nvm\v22.14.0\node.exe" node_modules\typescript\bin\tsc --noEmit -p tsconfig.json`
+  (same pattern for `node_modules\jest\bin\jest.js`). node_modules exists
+  locally. Baseline as of Dec 2025: 10 pre-existing tsc errors (stale
+  local RN types: `global`, `queueMicrotask`, `absoluteFillObject`, plus
+  `store` case unknown→number, projectCode ParseResult, NodeLabScreen
+  `manager`, ProjectDetailScreen route) and 1 pre-existing jest failure
+  (accumulate "clear" test). Metro/babel strips types without checking,
+  so these never blocked device builds. Compare against this baseline to
+  tell "my change broke something" from "already broken".
+  To make 22 the PC default: `nvm use 22.14.0`.
 - **setState inside a gesture callback** crashes RNGH's emit path; defer
   commits with `queueMicrotask`.
 - **GitHub Actions + TestFlight** pipeline: secrets documented in

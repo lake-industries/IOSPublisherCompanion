@@ -10,9 +10,22 @@ import {
 } from 'react-native';
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps, IOSProject } from '../types';
+import { EXAMPLES } from '../examples/handSampler';
 
 const ProjectsScreen: React.FC<NavigationProps> = ({ navigation }) => {
-  const { projects, deleteProject, loading } = useProjects();
+  const { projects, deleteProject, loading, addProject } = useProjects();
+
+  const handleAddExample = () => {
+    EXAMPLES.forEach(ex => {
+      addProject({
+        name: ex.name,
+        bundleId: 'com.ipc.example',
+        teamId: '',
+        version: '1.0',
+        code: JSON.stringify(ex.graph, null, 2),
+      });
+    });
+  };
 
   const handleDelete = (projectId: string, projectName: string) => {
     Alert.alert(
@@ -62,12 +75,20 @@ const ProjectsScreen: React.FC<NavigationProps> = ({ navigation }) => {
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Projects</Text>
-        <TouchableOpacity
-          style={styles.addButton}
-          onPress={() => navigation.navigate('ProjectDetail')}
-        >
-          <Text style={styles.addButtonText}>+ Add</Text>
-        </TouchableOpacity>
+        <View style={styles.headerBtns}>
+          <TouchableOpacity
+            style={styles.exampleButton}
+            onPress={handleAddExample}
+          >
+            <Text style={styles.addButtonText}>+ Example</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.addButton}
+            onPress={() => navigation.navigate('ProjectDetail')}
+          >
+            <Text style={styles.addButtonText}>+ Add</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {projects.length === 0 ? (
@@ -123,6 +144,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,
+  },
+  headerBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  exampleButton: {
+    backgroundColor: '#5856D6',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    marginRight: 8,
   },
   addButtonText: {
     color: '#fff',
