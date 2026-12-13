@@ -71,6 +71,11 @@
           "type": "boolean",
           "default": true,
           "description": "Park confirmation-required tool calls for a remote verdict (GET /approvals, POST /approvals/<id>/allow|deny, or a GitHub comment 'allow <id>'). Set false to skip them with a note instead."
+        },
+        "remoteBridge.peerBridge": {
+          "type": "string",
+          "default": "",
+          "description": "host:port of a peer bridge (e.g. the Mac's) for 'macshell' relay tasks. The peer runs the command under its own shell allowlist."
         }
       }
     }

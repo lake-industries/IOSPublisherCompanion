@@ -275,7 +275,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "4.0.1";
+const BRIDGE_VERSION = "4.1";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -573,12 +573,13 @@ function parseIssueTask(issue) {
   if (/\bbridgestatus\b/i.test(title)) {
     return { id: `issue-${issue.number}`, type: "bridgestatus" };
   }
-  const m = title.match(/^(chat|shell|edit)\s*:\s*(.*)$/is);
+  const m = title.match(/^(chat|shell|edit|macshell)\s*:\s*(.*)$/is);
   if (!m) return null;
   const kind = m[1].toLowerCase();
   const payload = m[2].trim();
   if (kind === "chat") return { id: `issue-${issue.number}`, type: "chat", prompt: [payload, body].filter(Boolean).join("\n\n") };
   if (kind === "shell") return { id: `issue-${issue.number}`, type: "shell", command: payload };
+  if (kind === "macshell") return { id: `issue-${issue.number}`, type: "macshell", command: payload };
   if (kind === "edit") {
     try {
       const spec = JSON.parse(body);
@@ -651,6 +652,15 @@ async function runTask(task, cfg) {
         ...recentErrors,
       ];
       return { id: task.id, finishedAt: new Date().toISOString(), ok: true, output: lines.join("\n") };
+    }
+    if (task.type === "macshell") {
+      // Relay a shell command to another bridge (typically the Mac, where
+      // the VS Code extension host has a login-shell env — so gh works
+      // there even when it doesn't for the GUI-launched app). The remote
+      // bridge runs it as a normal shell task (its own allowlist applies)
+      // and we poll /results for the answer.
+      const out = await relayToPeer(task, cfg);
+      return out;
     }
     return { ...base, ok: false, output: `unknown task type: ${task.type}` };
   } catch (err) {
@@ -734,6 +744,48 @@ function editFile(task, cfg) {
       resolve({ ...base, ok: false, output: String(err && err.message || err) });
     }
   });
+}
+
+/** Relay a shell command to a peer bridge (remoteBridge.peerBridge, e.g.
+ *  "192.168.x.x:31415" — the Mac). POSTs it as a shell task, then polls
+ *  the peer's /results until it appears (or ~2min timeout). */
+async function relayToPeer(task, cfg) {
+  const base = { id: task.id, finishedAt: new Date().toISOString() };
+  const peer = cfg.get("peerBridge");
+  if (!peer) return { ...base, ok: false, output: "remoteBridge.peerBridge not set (host:port of the Mac bridge)" };
+  const peerBase = `http://${String(peer).replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
+  const relayId = `relay-${task.id}`;
+  try {
+    const res = await fetch(`${peerBase}/task`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: relayId, type: "shell", command: task.command, createdAt: new Date().toISOString() }),
+    });
+    const ack = await res.json().catch(() => ({}));
+    if (!res.ok || !ack.ok) return { ...base, ok: false, output: `peer rejected: ${ack.error || res.status}` };
+  } catch (err) {
+    return { ...base, ok: false, output: `peer unreachable: ${String(err && err.message || err)}` };
+  }
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 5000));
+    try {
+      const res = await fetch(`${peerBase}/results`);
+      const json = await res.json().catch(() => ({ results: [] }));
+      const mine = (json.results || []).find(r => r.id === relayId);
+      if (mine) {
+        await fetch(`${peerBase}/consume`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: [relayId] }),
+        }).catch(() => {});
+        return { ...base, ok: !!mine.ok, output: String(mine.output || "") };
+      }
+    } catch {
+      // peer hiccup; keep polling until deadline
+    }
+  }
+  return { ...base, ok: false, output: "peer timed out (2min) without a result" };
 }
 
 function git(cwd, args) {
