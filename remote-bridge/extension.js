@@ -27,6 +27,13 @@ const CONVERSATIONS = "conversations";
 
 let timer = null;
 let server = null;
+// Recent cycle errors, surfaced by the "bridgestatus" diagnostic task.
+const recentErrors = [];
+function logError(msg) {
+  recentErrors.push(`[${new Date().toISOString()}] ${msg}`);
+  if (recentErrors.length > 10) recentErrors.shift();
+  console.error("remoteBridge:", msg);
+}
 
 /** Repo-backed conversation store. Layout: <repoPath>/conversations/<id>.json
  *  { id, title, messages: [{ role, text, at }] }. Role: "user" | "assistant".
@@ -154,7 +161,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "3.2";
+const BRIDGE_VERSION = "3.3";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -289,7 +296,7 @@ function activate(context) {
     try {
       await runIssueCycle(issueCfg());
     } catch (err) {
-      console.error("remoteBridge: issue cycle error", err);
+      logError(`issue cycle: ${String(err && err.message || err)}`);
     }
   };
   const issueSeconds = Math.max(15, Number(cfg().get("issuePollSeconds") || 30));
@@ -383,10 +390,16 @@ async function runChatIssue(cfg, repo, issue) {
   if (pending.length === 0) return;
 
   for (const text of pending) {
-    const conv = await conversationTurn(cfg, convId, text, prompt0.slice(0, 60) || convId);
-    const reply = conv.messages[conv.messages.length - 1];
-    if (reply && reply.role === "assistant") {
-      await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", `[remote-bridge]\n\n${reply.text}`]);
+    try {
+      const conv = await conversationTurn(cfg, convId, text, prompt0.slice(0, 60) || convId);
+      const reply = conv.messages[conv.messages.length - 1];
+      if (reply && reply.role === "assistant") {
+        await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", `[remote-bridge]\n\n${reply.text}`]);
+      } else {
+        logError(`chat issue #${issue.number}: no assistant reply after turn`);
+      }
+    } catch (err) {
+      logError(`chat issue #${issue.number}: ${String(err && err.message || err)}`);
     }
   }
 }
@@ -401,6 +414,9 @@ function parseIssueTask(issue) {
   const body = String(issue.body || "");
   if (/^selfupdate\b/i.test(title.trim())) {
     return { id: `issue-${issue.number}`, type: "selfupdate" };
+  }
+  if (/^bridgestatus\b/i.test(title.trim())) {
+    return { id: `issue-${issue.number}`, type: "bridgestatus" };
   }
   const m = title.match(/^(chat|shell|edit)\s*:\s*(.*)$/is);
   if (!m) return null;
@@ -465,6 +481,21 @@ async function runTask(task, cfg) {
       // toast reports the new version so success is visible.
       const out = await selfUpdate(cfg);
       return out;
+    }
+    if (task.type === "bridgestatus") {
+      // Self-diagnostic: versions, API surface, recent errors. Pure JS,
+      // no shell — runs even when shell is disallowed.
+      const lines = [
+        `bridgeVersion: ${BRIDGE_VERSION}`,
+        `vscode version: ${vscode.version}`,
+        `lm.tools available: ${Array.isArray(vscode.lm.tools) ? vscode.lm.tools.length : "no"}`,
+        `response.stream exists: ${"unknown until a chat turn runs"}`,
+        `issueRepo: ${cfg.get("issueRepo") || "(unset)"}`,
+        `appRepoPath: ${cfg.get("appRepoPath") || cfg.get("editRepoPath") || cfg.get("repoPath") || "(unset)"}`,
+        `recent errors: ${recentErrors.length ? "" : "none"}`,
+        ...recentErrors,
+      ];
+      return { id: task.id, finishedAt: new Date().toISOString(), ok: true, output: lines.join("\n") };
     }
     return { ...base, ok: false, output: `unknown task type: ${task.type}` };
   } catch (err) {
