@@ -47,6 +47,15 @@ developed cross-machine with the goal of phone-driven development.
   Needs `gh` CLI logged in on the Mac for the issues path.
 - **No secrets in the repo or chat.** PATs live only in the Mac's git/gh
   credential store or the app's on-device AsyncStorage.
+- **iOS audio session conflict (fixed Dec 2025)**: react-native-audio-record's
+  `start()` forces AVAudioSession to a RECORD-only category (see
+  RNAudioRecord.m), silencing all playback and killing media volume keys.
+  Symptom: "osc/sampler makes no sound and volume buttons freeze when a
+  mic node exists." GraphRuntime re-asserts `playAndRecord` via
+  react-native-audio-api's AudioManager right after AudioRecord.start().
+  Longer-term: migrate capture to react-native-audio-api's own
+  AudioRecorder (one lib owns the session; also unlocks
+  decodePCMInBase64 + AudioBufferQueueSourceNode for the netin node).
 
 ## Gesture layer: what we tried and what breaks
 

@@ -17,7 +17,7 @@ import {
 } from '../schema/graphSchema';
 import { parseProfiles, defaultMode } from '../schema/scheduler';
 import AudioRecord from 'react-native-audio-record';
-import { AudioContext } from 'react-native-audio-api';
+import { AudioContext, AudioManager } from 'react-native-audio-api';
 
 /** Wrap raw PCM16 mono samples in a minimal WAV container (for decodeAudioData). */
 function pcmToWav(pcm: Int16Array, sampleRate: number): ArrayBuffer {
@@ -232,6 +232,18 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       }
     });
     AudioRecord.start();
+    // react-native-audio-record's start() forces the iOS session to a
+    // RECORD-ONLY category (RNAudioRecord.m), which silences all playback
+    // and kills media volume keys. Re-assert playAndRecord right after so
+    // capture and playback (osc/sampler chains) coexist.
+    try {
+      AudioManager.setSystemOptions({
+        ios: { category: 'playAndRecord', options: ['defaultToSpeaker', 'allowBluetoothHFP'] },
+      });
+      AudioManager.setAudioSessionActivity(true).catch(() => {});
+    } catch {
+      // session config unavailable; capture still runs
+    }
     return () => {
       AudioRecord.stop();
       audioActive.current = false;

@@ -136,6 +136,12 @@ as future audio in/out nodes:
   has WebRTC DATs, so phone↔TD directly is on the table. Disable echo
   cancellation for music use. Latency: ~40-80ms LAN, fine for
   effects/ambient, not tight monitoring.
+- **Reverse direction too: node graphs → TD.** The app graph could BE the
+  remote editor for a TD processor network: export ipc-graph to TD
+  python (a script that builds/wires CHOPs), so phone-side graph edits
+  reconfigure the remote audio processor live. Same JSON bridge as
+  td_export, opposite direction. Pairs with netout/netin: graph edits
+  the rack, audio streams through it.
 - Order: PCM-over-WebSocket on LAN first (simplest, no deps), WebRTC
   when WAN/robustness matters.
 
