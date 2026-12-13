@@ -361,6 +361,14 @@ as future audio in/out nodes:
   graph's own schema + registry) is a plausible direction once the
   product has users who aren't its developer. Placeholder, not planned.
 - **Type packs** (share custom types; namespacing later).
-- **Subgraphs-as-custom-types** (a group of nodes becomes a reusable node).
+- **Subgraphs-as-custom-types** — DONE (initial, Dec 2025): a saved graph
+  embeds in a NodeKindDef as `graph` and evaluates as one node (boundary
+  `input`/`output` kinds by port id; recursive evaluation; per-instance
+  isolation tested). Condense-in-editor UX (select nodes → "make type")
+  and the collapsed-node-as-subgraph-view are the follow-ups.
+- **Graph transfer without rebuild** — DONE (initial): bridge serves
+  `<queue repo>/graphs/*.json` (GET /graphs, GET /graphs/<file>);
+  Projects screen lists + pulls them as projects when a bridge host is
+  set. Demo "Subgraph Demo" hosted on the PC bridge.
 - **Two-way Swift editing** (editable Swift with a bridge back to the
   graph; large, later).
