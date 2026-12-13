@@ -305,6 +305,11 @@ as future audio in/out nodes:
   to a small pool; whoever is free validates). Fits the "user walks away,
   development continues" model: testing becomes distributable too.
   TestFlight external testers is the natural vehicle. Later.
+- **Copilot as in-app help surface** — with bridge v3 tools, "explain
+  how X works in this app" already works against the codebase. A
+  user-facing "ask about this app" node/card (answers grounded in the
+  graph's own schema + registry) is a plausible direction once the
+  product has users who aren't its developer. Placeholder, not planned.
 - **Type packs** (share custom types; namespacing later).
 - **Subgraphs-as-custom-types** (a group of nodes becomes a reusable node).
 - **Two-way Swift editing** (editable Swift with a bridge back to the

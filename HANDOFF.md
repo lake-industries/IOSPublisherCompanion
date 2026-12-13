@@ -51,6 +51,10 @@ developed cross-machine with the goal of phone-driven development.
   extension changes; the activation toast + /ping report the version.
 - **No secrets in the repo or chat.** PATs live only in the Mac's git/gh
   credential store or the app's on-device AsyncStorage.
+- **Xcode build baseline (Dec 2025): ~50 warnings, 0 errors.** Mostly pod
+  deprecation/nullability noise; not worth triaging per-build. Only
+  investigate warnings that name IOSPublisherCompanion's own sources, or
+  if the count jumps sharply after a change.
 - **iOS audio session conflict (fixed Dec 2025)**: react-native-audio-record's
   `start()` forces AVAudioSession to a RECORD-only category (see
   RNAudioRecord.m), silencing all playback and killing media volume keys.
