@@ -83,6 +83,12 @@ working sessions. Newest context at top of each section.
    REMAINING: route selection (needs a lib that exposes AVAudioSession
    route control); sample persistence (buffers are in-memory only);
    user-defined software integration into device family.
+   KNOWN ISSUE (device-tested Dec 2025): sampler→audioout works (session
+   fix confirmed), but a `filter` in the chain passes silence. Lib's
+   BiquadFilterNode API matches our usage (type/frequency/Q verified
+   against its .d.ts), so the failure is runtime-side — silent catches
+   in the playback path now surface as status-bar errors; next device
+   test should name the failing call.
 5. **Buttery perf pass** — reanimated, but ONLY the canvas transform reads
    shared values; JS gesture logic untouched; no worklet→JS callbacks, no
    cross-thread gesture relations. Isolated, single-purpose, revertible.

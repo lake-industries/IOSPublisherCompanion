@@ -74,6 +74,11 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const filterRefs = useRef<Record<string, any>>({});
   // sampler node id -> 0 empty, 1 recording, 2 ready (state so cards + evaluator see it)
   const [samplerState, setSamplerState] = useState<Record<string, number>>({});
+  // audio pipeline failures, surfaced in the status bar (was silent try/catch)
+  const [audioIssues, setAudioIssues] = useState<string[]>([]);
+  const noteAudioIssue = (msg: string) => {
+    setAudioIssues(prev => (prev.includes(msg) ? prev : [...prev, msg].slice(-4)));
+  };
   // sampler node id -> captured PCM16 samples (in-memory; not persisted)
   const sampleBuffers = useRef<Record<string, Int16Array>>({});
   const sampleRateRef = useRef(44100);
@@ -330,8 +335,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         connectThroughChain(ctx, osc, processors);
         osc.start();
         oscRefs.current[n.id] = osc;
-      } catch {
-        // audio engine unavailable
+      } catch (e) {
+        noteAudioIssue(`osc start failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     } else if (!shouldSound && existing) {
       try { existing.stop(); } catch {}
@@ -384,16 +389,18 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           src.buffer = buf;
           connectThroughChain(ctx, src, processors);
           src.start();
-        } catch {
-          // playback unavailable
+        } catch (e) {
+          noteAudioIssue(`sample playback failed: ${e instanceof Error ? e.message : String(e)}`);
         }
       };
       const decoded = ctx.decodeAudioData(wav);
       if (decoded && typeof decoded.then === 'function') {
-        decoded.then(finish).catch(() => {});
+        decoded
+          .then(finish)
+          .catch((e: unknown) => noteAudioIssue(`sample decode failed: ${e instanceof Error ? e.message : String(e)}`));
       }
-    } catch {
-      // audio engine unavailable
+    } catch (e) {
+      noteAudioIssue(`sample playback failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -705,6 +712,9 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         </ScrollView>
       )}
       <View style={styles.statusBar}>
+        {audioIssues.map((msg, i) => (
+          <Text key={`a${i}`} style={styles.errorText}>{msg}</Text>
+        ))}
         {(issues ?? []).map((issue, i) => (
           <Text
             key={i}
