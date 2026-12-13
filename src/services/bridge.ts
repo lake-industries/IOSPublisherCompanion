@@ -28,13 +28,17 @@ export interface BridgeResult {
   finishedAt: string;
 }
 
-/** Reachable? */
+/** Reachable? Returns true/false; pingDetail returns the failure reason. */
 export async function ping(host: string): Promise<boolean> {
+  return (await pingDetail(host)).ok;
+}
+
+export async function pingDetail(host: string): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetch(`${base(host)}/ping`, { method: 'GET' });
-    return res.ok;
-  } catch {
-    return false;
+    return { ok: res.ok, ...(res.ok ? {} : { error: `HTTP ${res.status}` }) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
 
