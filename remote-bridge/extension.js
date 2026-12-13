@@ -64,21 +64,67 @@ function listConvs(cfg) {
   }
 }
 
-/** Chat with per-conversation history so follow-ups keep context. */
-async function chatWithHistory(messages) {
+/** Chat with per-conversation history so follow-ups keep context. When
+ *  enabled, Copilot's LM tools (file read/edit, workspace search, run task,
+ *  ...) are attached so the agent can act on the open workspace — much
+ *  closer to the chat panel than a bare prompt. Tool calls are executed
+ *  with a null confirmation token: only no-confirmation tools run; tools
+ *  that would prompt the user return a visible note instead. Loop is
+ *  capped at MAX_TOOL_ROUNDS. */
+const MAX_TOOL_ROUNDS = 6;
+
+async function chatWithHistory(messages, cfg) {
   const models = await vscode.lm.selectChatModels({ vendor: "copilot" });
   if (!models.length) throw new Error("no chat models available");
   const model = models[0];
+  const useTools = !cfg || cfg.get("chatTools") !== false;
+  const tools = useTools
+    ? vscode.lm.tools.map(t => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+      }))
+    : [];
   const lmMessages = messages.map(m =>
     m.role === "assistant"
       ? vscode.LanguageModelChatMessage.Assistant(m.text)
       : vscode.LanguageModelChatMessage.User(m.text)
   );
-  const cts = new vscode.CancellationTokenSource();
-  const response = await model.sendRequest(lmMessages, {}, cts.token);
-  let text = "";
-  for await (const chunk of response.text) text += chunk;
-  return { text, model: model.name || model.id };
+
+  const toolNotes = [];
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const cts = new vscode.CancellationTokenSource();
+    const response = await model.sendRequest(
+      lmMessages,
+      tools.length ? { tools, toolMode: vscode.LanguageModelChatToolMode.Auto } : {},
+      cts.token
+    );
+    let text = "";
+    const calls = [];
+    for await (const chunk of response.stream) {
+      if (chunk instanceof vscode.LanguageModelTextPart) text += chunk.value;
+      else if (chunk instanceof vscode.LanguageModelToolCallPart) calls.push(chunk);
+    }
+    if (calls.length === 0) {
+      return { text: text + toolNotes.join(""), model: model.name || model.id };
+    }
+    // Assistant turn with tool calls, then a tool-result turn per call
+    lmMessages.push(vscode.LanguageModelChatMessage.Assistant(calls));
+    for (const call of calls) {
+      let result;
+      try {
+        result = await vscode.lm.invokeTool(call.name, { input: call.input, toolInvocationToken: null }, cts.token);
+      } catch (err) {
+        const note = `tool ${call.name} blocked or failed: ${String(err && err.message || err)}`;
+        toolNotes.push(`\n\n[${note}]`);
+        result = { content: [new vscode.LanguageModelTextPart(note)] };
+      }
+      lmMessages.push(new vscode.LanguageModelChatMessage([
+        new vscode.LanguageModelToolResultPart(call.callId, result.content),
+      ]));
+    }
+  }
+  return { text: `[stopped after ${MAX_TOOL_ROUNDS} tool rounds]` + toolNotes.join(""), model: model.name || model.id };
 }
 
 /** Append a user message to a conversation and run the assistant turn. */
@@ -90,7 +136,7 @@ async function conversationTurn(cfg, id, text, title) {
   conv.messages.push({ role: "user", text: String(text), at: new Date().toISOString() });
   writeConv(cfg, conv);
   try {
-    const out = await chatWithHistory(conv.messages);
+    const out = await chatWithHistory(conv.messages, cfg);
     conv.messages.push({ role: "assistant", text: out.text, model: out.model, at: new Date().toISOString() });
   } catch (err) {
     conv.messages.push({ role: "assistant", text: `[bridge error] ${String(err && err.message || err)}`, at: new Date().toISOString() });
@@ -98,6 +144,11 @@ async function conversationTurn(cfg, id, text, title) {
   writeConv(cfg, conv);
   return conv;
 }
+
+// Bump on behavior changes; /ping and the activation message report it so
+// stale Mac installs are diagnosable ("command not allowlisted: chat:" =
+// bridge older than v2).
+const BRIDGE_VERSION = "3";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -108,7 +159,7 @@ function activate(context) {
   server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/ping") {
       res.writeHead(200, { "Content-Type": "text/plain" });
-      res.end("ok");
+      res.end(`ok v${BRIDGE_VERSION}`);
       return;
     }
     if (req.method === "POST" && req.url === "/task") {
@@ -246,7 +297,7 @@ function activate(context) {
     },
   });
   vscode.window.showInformationMessage(
-    `Remote Bridge: repo=${cfg().get("repoPath") || "(unset)"} http=:${port}`
+    `Remote Bridge v${BRIDGE_VERSION}: repo=${cfg().get("repoPath") || "(unset)"} http=:${port}`
   );
 }
 

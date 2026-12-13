@@ -117,6 +117,16 @@ surface over the local bridge, when reachable.
   turns are commented back, and the issue stays open until closed.
   Multi-turn chat works over GitHub alone (Safari comments), no LAN, and
   issue-sourced chats land in the same store the Chat UI reads.
+  GOTCHA: the Mac must reload the extension to pick this up — a stale
+  bridge treats `chat:` issues with the old stateless path (observed:
+  "command not allowlisted: chat:" meant the bridge was ALIVE but
+  pre-conversations). Bridge reports its version in /ping and the
+  activation toast to make staleness diagnosable. v3: chat turns attach
+  Copilot's LM tools (file read/edit, workspace search, run task) with a
+  null confirmation token — tools needing user confirmation are skipped
+  with a note, everything else runs; `remoteBridge.chatTools: false`
+  reverts to prompt-only. This is the "as close to the chat panel as an
+  extension can get" layer; the panel itself has no write API.
 - **App side**: Remote tab becomes conversation list + thread view +
   compose box; polls the active thread (3-5s); falls back to the issues
   UI when the bridge is unreachable. Phone never holds a token.
