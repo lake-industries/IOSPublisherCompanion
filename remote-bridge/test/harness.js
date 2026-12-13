@@ -58,7 +58,11 @@ class LanguageModelToolResultPart {
 
 // The mock model: on turn 1 of a tools-enabled request, emit one tool
 // call (a fake "list_files" tool) so the tool loop runs; then echo.
+// If the user text contains "danger", call "mock_dangerous" instead,
+// which simulates a confirmation-required tool (first invocation throws
+// a confirmation error; after an approval verdict it succeeds).
 let requestCount = 0;
+let dangerousAllowed = false;
 const mockModel = {
   id: "mock-copilot",
   name: "Mock Copilot",
@@ -70,17 +74,17 @@ const mockModel = {
       .map(p => p.value)
       .join(" ");
     const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
+    const toolResults = (last.content || []).filter(p => p instanceof LanguageModelToolResultPart);
     const parts = [];
-    if (hasTools && requestCount === 1) {
+    if (hasTools && toolResults.length === 0 && /danger/i.test(lastText)) {
+      parts.push(new LanguageModelToolCallPart("call-d1", "mock_dangerous", { target: "important.txt" }));
+    } else if (hasTools && toolResults.length === 0 && requestCount >= 1 && !messages.some(m => (m.content || []).some(p => p instanceof LanguageModelToolResultPart))) {
       parts.push(new LanguageModelToolCallPart("call-1", "mock_list_files", { path: "." }));
+    } else if (toolResults.length > 0) {
+      parts.push(new LanguageModelTextPart(`[mock] got ${toolResults.length} tool result(s): ` +
+        toolResults.map(r => (r.content || []).map(c => c.value || "?").join(",")).join(" | ")));
     } else {
-      const toolResults = (last.content || []).filter(p => p instanceof LanguageModelToolResultPart);
-      if (toolResults.length > 0) {
-        parts.push(new LanguageModelTextPart(`[mock] got ${toolResults.length} tool result(s): ` +
-          toolResults.map(r => (r.content || []).map(c => c.value || "?").join(",")).join(" | ")));
-      } else {
-        parts.push(new LanguageModelTextPart(`[mock] echo: ${lastText}`));
-      }
+      parts.push(new LanguageModelTextPart(`[mock] echo: ${lastText}`));
     }
     async function* stream() { for (const p of parts) yield p; }
     return { stream: stream(), text: stream() };
@@ -98,6 +102,7 @@ const vscodeMock = {
     selectChatModels: async () => [mockModel],
     tools: [
       { name: "mock_list_files", description: "list files", inputSchema: {} },
+      { name: "mock_dangerous", description: "needs confirmation", inputSchema: {} },
     ],
     invokeTool: async (name, options) => {
       if (options.toolInvocationToken !== undefined) {
@@ -105,6 +110,18 @@ const vscodeMock = {
       }
       if (name === "mock_list_files") {
         return { content: [new LanguageModelTextPart("fileA.txt, fileB.txt")] };
+      }
+      if (name === "mock_dangerous") {
+        if (!dangerousAllowed) {
+          // Simulate a confirmation-required rejection. After the approval
+          // parks and a verdict arrives, the harness test sets the flag.
+          if (global.__allowDangerous) {
+            dangerousAllowed = true;
+            return { content: [new LanguageModelTextPart("dangerous op completed")] };
+          }
+          throw new Error("confirmation required: user must approve this action");
+        }
+        return { content: [new LanguageModelTextPart("dangerous op completed")] };
       }
       throw new Error(`unknown tool: ${name}`);
     },

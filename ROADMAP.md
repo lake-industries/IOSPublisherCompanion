@@ -99,6 +99,27 @@ working sessions. Newest context at top of each section.
    cross-thread gesture relations. Isolated, single-purpose, revertible.
    Do not fold in unrelated gesture changes.
 
+## Transport options (evaluated Dec 2025)
+
+- **GitHub issues (current fallback)**: works anywhere, no server cost,
+  but 30s+ poll latency and Safari friction. Stays as the off-LAN path.
+- **Local Wi-Fi bridge**: ~4s poll, zero cost, but blocked on the user's
+  network so far (firewall or AP isolation).
+- **Tailscale tunnel (recommended next, no server)**: free for personal
+  use, iOS client is a Network Extension so it survives app backgrounding,
+  and VPN On Demand (iOS 1.48+) auto-connects off home Wi-Fi. The bridge
+  binds 0.0.0.0, so phone → Mac's tailnet IP:31415 just works — Remote
+  tab chat + approvals at ~4s latency from anywhere, no server budget.
+- **Push notifications** (the missing piece for "walk away, get pinged
+  on approval"): Apple requires APNs — either a server (free Oracle/AWS
+  tier suffices; ~$0-5/mo) or a relay service like ntfy. Defer until
+  approvals prove out; sound-on-arrival while the app is open covers
+  the near term.
+- **Audio-channel signaling** (user's "osc routing" idea: encode verdicts
+  as inaudible tones): technically cute (we have tone gen + mic + DSP
+  already), but ~1-10 bit/s and needs both devices in earshot. Logged as
+  a stress-sink experiment, not a transport.
+
 ## Remote loop v2 — bridge-native chat (next up, Dec 2025)The GitHub-issues transport works but is clunky (Safari trip per task,
 PR ceremony for chat). Target: the Remote tab as a persistent chat
 surface over the local bridge, when reachable.
@@ -156,6 +177,18 @@ surface over the local bridge, when reachable.
   standing rules later), approvals expire (~10 min) as denied so
   walk-aways never hang the loop, and the phone must show exactly what
   it's approving (no blind rubber stamp).
+  STATUS (Dec 2025): BUILT and harness-verified end-to-end (park → poll
+  → allow → resume). Bridge: `approvals/<id>.json` in the queue repo +
+  GET /approvals, POST /approvals/<id>/allow|deny, verdicts also accepted
+  as GitHub comments ("allow <id>" / "deny <id>") on chat issues;
+  confirmation-detection via error-message match (confirm|approv|
+  permission|InteractiveSession); `remoteBridge.remoteApprovals: false`
+  reverts to skip-with-note. App: RemoteScreen polls every 4s when the
+  bridge is reachable; new arrivals play a two-tone alert (880+1174Hz
+  via react-native-audio-api) and render a full-width high-contrast card
+  (dark bg, yellow border, tool name + full args + expiry countdown,
+  big green ALLOW / red DENY). User direction: attention-grabbing is
+  intentional — approvals are how bigger dev chunks run unattended.
 - **Precedent & interop (researched Dec 2025)**:
   - Precedent is real: Copilot agent mode, MCP elicitation, and Claude
     Code permission modes all follow agent-emits-structured-request /

@@ -66,6 +66,11 @@
           "type": "string",
           "default": "",
           "description": "Absolute path to the IOSPublisherCompanion clone. Used by 'selfupdate' tasks to pull and recopy this extension. Defaults to editRepoPath, then repoPath."
+        },
+        "remoteBridge.remoteApprovals": {
+          "type": "boolean",
+          "default": true,
+          "description": "Park confirmation-required tool calls for a remote verdict (GET /approvals, POST /approvals/<id>/allow|deny, or a GitHub comment 'allow <id>'). Set false to skip them with a note instead."
         }
       }
     }

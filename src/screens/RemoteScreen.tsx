@@ -28,8 +28,78 @@ import {
   postConversationMessage,
   ConversationSummary,
   Conversation,
+  fetchPendingApprovals,
+  sendApprovalVerdict,
+  PendingApproval,
 } from '../services/bridge';
 import { uuid } from '../utils/uuid';
+import { AudioContext } from 'react-native-audio-api';
+
+/** Loud two-tone alert when an approval request arrives. Reuses the app's
+ *  existing audio lib; plays even if the ringer is off (playback category
+ *  is already asserted by the runtime when audio nodes exist). */
+function playApprovalAlert() {
+  try {
+    const ctx = new AudioContext();
+    const mk = (freq: number, start: number, dur: number) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = freq;
+      g.gain.value = 0.3;
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(ctx.currentTime + start);
+      o.stop(ctx.currentTime + start + dur);
+    };
+    mk(880, 0, 0.15);
+    mk(1174, 0.18, 0.25);
+    setTimeout(() => { try { ctx.close?.(); } catch {} }, 1000);
+  } catch {
+    // audio unavailable; visual alert still shows
+  }
+}
+
+/** Full-screen approval gate: big high-contrast Allow/Deny buttons with the
+ *  full action detail (tool + args), attention sound on arrival, expiry
+ *  countdown. Blocks nothing else — it's a card above the normal UI. */
+const ApprovalCard: React.FC<{
+  approval: PendingApproval;
+  onDecide: (id: string, verdict: 'allow' | 'deny') => void;
+}> = ({ approval, onDecide }) => {
+  const [secsLeft, setSecsLeft] = useState(0);
+  useEffect(() => {
+    const tick = () => {
+      const ms = new Date(approval.expiresAt).getTime() - Date.now();
+      setSecsLeft(Math.max(0, Math.round(ms / 1000)));
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [approval.expiresAt]);
+
+  return (
+    <View style={styles.approvalCard}>
+      <Text style={styles.approvalTitle}>APPROVAL REQUESTED</Text>
+      <Text style={styles.approvalTool}>{approval.tool}</Text>
+      <ScrollView style={styles.approvalArgsWrap}>
+        <Text style={styles.approvalArgs} selectable>
+          {typeof approval.input === 'string' ? approval.input : JSON.stringify(approval.input, null, 2)}
+        </Text>
+      </ScrollView>
+      <Text style={styles.approvalExpiry}>
+        expires in {Math.floor(secsLeft / 60)}:{String(secsLeft % 60).padStart(2, '0')}
+      </Text>
+      <View style={styles.approvalBtns}>
+        <TouchableOpacity style={styles.denyBtn} onPress={() => onDecide(approval.id, 'deny')}>
+          <Text style={styles.approvalBtnText}>DENY</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.allowBtn} onPress={() => onDecide(approval.id, 'allow')}>
+          <Text style={styles.approvalBtnText}>ALLOW</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+};
 
 /** Persistent chat over the bridge: conversation list, thread, compose.
  *  The bridge (Mac) owns the store; the phone polls for new messages. */
@@ -186,6 +256,11 @@ const RemoteScreen: React.FC = () => {
   // Main view mode: dispatch form (existing) or persistent chat (bridge v2)
   const [viewMode, setViewMode] = useState<'dispatch' | 'chat'>('chat');
   const [chatAvailable, setChatAvailable] = useState(false);
+  // Pending approval requests from the bridge (confirmation-required tool
+  // calls). Polled while the bridge is reachable; first one renders as a
+  // full-screen card with an alert sound.
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const seenApprovalIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     getIssueRepo().then(r => {
@@ -234,6 +309,33 @@ const RemoteScreen: React.FC = () => {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transport]);
+
+  // Poll pending approvals whenever the bridge is reachable. New arrivals
+  // play the alert sound once.
+  useEffect(() => {
+    if (!chatAvailable || !host) return;
+    let cancelled = false;
+    const poll = async () => {
+      const list = await fetchPendingApprovals(host);
+      if (cancelled) return;
+      const fresh = list.filter(a => !seenApprovalIds.current.has(a.id));
+      if (fresh.length > 0) playApprovalAlert();
+      fresh.forEach(a => seenApprovalIds.current.add(a.id));
+      setApprovals(list);
+    };
+    poll();
+    const t = setInterval(poll, 4000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [chatAvailable, host]);
+
+  const decideApproval = async (id: string, verdict: 'allow' | 'deny') => {
+    const ok = await sendApprovalVerdict(host, id, verdict);
+    if (ok) {
+      setApprovals(prev => prev.filter(a => a.id !== id));
+    } else {
+      Alert.alert('Failed', 'Could not reach the bridge. The request will expire on its own.');
+    }
+  };
 
   // Poll for finished results while connected
   useEffect(() => {
@@ -400,6 +502,9 @@ const RemoteScreen: React.FC = () => {
 
   return (
     <View style={styles.container}>
+      {approvals.length > 0 && (
+        <ApprovalCard approval={approvals[0]} onDecide={decideApproval} />
+      )}
       <View style={styles.headerRow}>
         <Text style={styles.title}>Remote</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -695,6 +800,37 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   sendBtnText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  approvalCard: {
+    backgroundColor: '#1a1a1a',
+    borderRadius: 12,
+    borderWidth: 3,
+    borderColor: '#FFD60A',
+    padding: 16,
+    marginBottom: 12,
+  },
+  approvalTitle: { fontSize: 18, fontWeight: '800', color: '#FFD60A', letterSpacing: 1 },
+  approvalTool: { fontSize: 16, fontWeight: '700', color: '#fff', marginTop: 6, fontFamily: 'Courier New' },
+  approvalArgsWrap: { maxHeight: 160, marginTop: 8 },
+  approvalArgs: { fontSize: 13, color: '#d0d0d0', fontFamily: 'Courier New' },
+  approvalExpiry: { fontSize: 13, color: '#FFD60A', marginTop: 8, fontFamily: 'Courier New' },
+  approvalBtns: { flexDirection: 'row', marginTop: 12 },
+  allowBtn: {
+    flex: 1,
+    backgroundColor: '#34C759',
+    borderRadius: 10,
+    paddingVertical: 18,
+    alignItems: 'center',
+    marginLeft: 8,
+  },
+  denyBtn: {
+    flex: 1,
+    backgroundColor: '#FF3B30',
+    borderRadius: 10,
+    paddingVertical: 18,
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  approvalBtnText: { color: '#fff', fontSize: 20, fontWeight: '800', letterSpacing: 1 },
 });
 
 export default RemoteScreen;

@@ -136,6 +136,45 @@ export async function postConversationMessage(
   return json.conversation;
 }
 
+// --- Approvals (parked confirmation-required tool calls) ---
+
+export interface PendingApproval {
+  id: string;
+  status: string;
+  tool: string;
+  input: unknown;
+  conversationId: string | null;
+  requestedAt: string;
+  expiresAt: string;
+}
+
+export async function fetchPendingApprovals(host: string): Promise<PendingApproval[]> {
+  try {
+    const res = await fetch(`${base(host)}/approvals`, { method: 'GET' });
+    if (!res.ok) return [];
+    const json = await res.json().catch(() => ({ approvals: [] }));
+    return Array.isArray(json.approvals) ? json.approvals : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function sendApprovalVerdict(
+  host: string,
+  id: string,
+  verdict: 'allow' | 'deny'
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `${base(host)}/approvals/${encodeURIComponent(id)}/${verdict}`,
+      { method: 'POST' }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 // --- GitHub-issues transport (no local network, no token on the phone) ---
 
 const ISSUE_REPO_KEY = '@ipc_issue_repo'; // "owner/repo" of the queue repo

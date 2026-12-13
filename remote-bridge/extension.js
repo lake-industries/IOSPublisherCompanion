@@ -24,6 +24,7 @@ const { execFile } = require("child_process");
 const PENDING = path.join("tasks", "pending");
 const DONE = path.join("tasks", "done");
 const CONVERSATIONS = "conversations";
+const APPROVALS = "approvals";
 
 let timer = null;
 let server = null;
@@ -33,6 +34,89 @@ function logError(msg) {
   recentErrors.push(`[${new Date().toISOString()}] ${msg}`);
   if (recentErrors.length > 10) recentErrors.shift();
   console.error("remoteBridge:", msg);
+}
+
+// --- Pending approvals: confirmation-required tool calls park here and
+// wait for a phone verdict. Repo-backed so both transports can carry it.
+// Layout: <repoPath>/approvals/<id>.json
+//   { id, status: "pending"|"allowed"|"denied"|"expired", tool, input,
+//     conversationId, requestedAt, expiresAt }
+// In-memory waiters hold the live resume callback (same-process only).
+const approvalWaiters = new Map(); // id -> { resolve, timer }
+const APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+function approvalsDir(cfg) {
+  const c = typeof cfg === "function" ? cfg() : cfg;
+  return path.join(String(c.get("repoPath") || ""), APPROVALS);
+}
+
+function readApproval(cfg, id) {
+  try { return JSON.parse(fs.readFileSync(path.join(approvalsDir(cfg), `${id}.json`), "utf8")); }
+  catch { return null; }
+}
+
+function writeApproval(cfg, a) {
+  const dir = approvalsDir(cfg);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${a.id}.json`), JSON.stringify(a, null, 2));
+}
+
+/** Park a tool call for remote approval. Resolves "allowed" | "denied" |
+ *  "expired". The verdict can arrive via the local HTTP endpoint or via
+ *  a GitHub comment ("allow <id>" / "deny <id>") picked up by the issue
+ *  cycle. */
+function requestApproval(cfg, id, tool, input, conversationId) {
+  const approval = {
+    id,
+    status: "pending",
+    tool,
+    input,
+    conversationId,
+    requestedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(),
+  };
+  writeApproval(cfg, approval);
+  return new Promise((resolve) => {
+    const t = setTimeout(() => {
+      approvalWaiters.delete(id);
+      const a = readApproval(cfg, id);
+      if (a && a.status === "pending") {
+        a.status = "expired";
+        writeApproval(cfg, a);
+      }
+      resolve("expired");
+    }, APPROVAL_TTL_MS);
+    approvalWaiters.set(id, { resolve, timer: t });
+  });
+}
+
+/** Deliver a verdict. Returns true if a live waiter consumed it; the file
+ *  is updated either way so pollers see it. */
+function deliverVerdict(cfg, id, status) {
+  const a = readApproval(cfg, id);
+  if (!a) return false;
+  a.status = status;
+  a.decidedAt = new Date().toISOString();
+  writeApproval(cfg, a);
+  const w = approvalWaiters.get(id);
+  if (w) {
+    clearTimeout(w.timer);
+    approvalWaiters.delete(id);
+    w.resolve(status);
+    return true;
+  }
+  return false;
+}
+
+function listPendingApprovals(cfg) {
+  try {
+    return fs.readdirSync(approvalsDir(cfg))
+      .filter(f => f.endsWith(".json"))
+      .map(f => { try { return JSON.parse(fs.readFileSync(path.join(approvalsDir(cfg), f), "utf8")); } catch { return null; } })
+      .filter(a => a && a.status === "pending");
+  } catch {
+    return [];
+  }
 }
 
 /** Repo-backed conversation store. Layout: <repoPath>/conversations/<id>.json
@@ -88,6 +172,9 @@ async function chatWithHistory(messages, cfg) {
   if (!models.length) throw new Error("no chat models available");
   const model = models[0];
   const useTools = !cfg || cfg.get("chatTools") !== false;
+  // remoteApprovals (default true): confirmation-required tool calls park
+  // for a phone verdict instead of being skipped outright.
+  const useApprovals = !cfg || cfg.get("remoteApprovals") !== false;
   const tools = useTools
     ? vscode.lm.tools.map(t => ({
         name: t.name,
@@ -132,9 +219,33 @@ async function chatWithHistory(messages, cfg) {
         const result = await vscode.lm.invokeTool(call.name, { input: call.input, toolInvocationToken: undefined }, cts.token);
         content = result.content;
       } catch (err) {
-        const note = `tool ${call.name} blocked or failed: ${String(err && err.message || err)}`;
-        toolNotes.push(`\n\n[${note}]`);
-        content = [new vscode.LanguageModelTextPart(note)];
+        const msg = String(err && err.message || err);
+        const needsApproval = /confirm|approv|permission|InteractiveSession/i.test(msg);
+        if (needsApproval && useApprovals && cfg) {
+          // Park the call and wait for a phone verdict (allow/deny/expired).
+          const approvalId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+          toolNotes.push(`\n\n[awaiting approval ${approvalId}: ${call.name}(${JSON.stringify(call.input)})]`);
+          const verdict = await requestApproval(cfg, approvalId, call.name, call.input, null);
+          if (verdict === "allowed") {
+            try {
+              const result = await vscode.lm.invokeTool(call.name, { input: call.input, toolInvocationToken: undefined }, cts.token);
+              content = result.content;
+              toolNotes.push(`\n\n[approved ${approvalId}: ${call.name} ran]`);
+            } catch (err2) {
+              const note = `tool ${call.name} failed after approval: ${String(err2 && err2.message || err2)}`;
+              toolNotes.push(`\n\n[${note}]`);
+              content = [new vscode.LanguageModelTextPart(note)];
+            }
+          } else {
+            const note = `tool ${call.name} ${verdict} remotely (approval ${approvalId})`;
+            toolNotes.push(`\n\n[${note}]`);
+            content = [new vscode.LanguageModelTextPart(note)];
+          }
+        } else {
+          const note = `tool ${call.name} blocked or failed: ${msg}`;
+          toolNotes.push(`\n\n[${note}]`);
+          content = [new vscode.LanguageModelTextPart(note)];
+        }
       }
       resultParts.push(new vscode.LanguageModelToolResultPart(call.callId, content));
     }
@@ -164,7 +275,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "3.4";
+const BRIDGE_VERSION = "4.0";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -270,6 +381,32 @@ function activate(context) {
           res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
         }
       });
+      return;
+    }
+    // --- Approvals (parked confirmation-required tool calls) ---
+    if (req.method === "GET" && req.url === "/approvals") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ approvals: listPendingApprovals(cfg()) }));
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/approvals/")) {
+      const parts = req.url.split("/");
+      const id = decodeURIComponent(parts[2]);
+      const verdict = parts[3];
+      if (verdict !== "allow" && verdict !== "deny") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "verdict must be allow or deny" }));
+        return;
+      }
+      const found = readApproval(cfg, id);
+      if (!found) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "no such approval" }));
+        return;
+      }
+      deliverVerdict(cfg, id, verdict === "allow" ? "allowed" : "denied");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, id, status: verdict === "allow" ? "allowed" : "denied" }));
       return;
     }
     res.writeHead(404);
@@ -380,10 +517,23 @@ async function runIssueCycle(cfg) {
 async function runChatIssue(cfg, repo, issue) {
   const convId = `issue-${issue.number}`;
   const prompt0 = String(issue.title || "").replace(/^chat\s*:\s*/i, "");
+  const comments = (issue.comments || []).filter(c => !(c.body || "").startsWith("[remote-bridge]"));
+
+  // Verdict comments: "allow <id>" / "deny <id>" resolve parked approvals.
+  for (const c of comments) {
+    const m = String(c.body || "").trim().match(/^(allow|deny)\s+([a-zA-Z0-9-]+)$/i);
+    if (m) {
+      const ok = deliverVerdict(cfg, m[2], m[1].toLowerCase() === "allow" ? "allowed" : "denied");
+      if (ok) {
+        await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", `[remote-bridge] approval ${m[2]}: ${m[1].toLowerCase()}`]);
+      }
+    }
+  }
+
   const userTurns = [
     [prompt0, String(issue.body || "")].filter(Boolean).join("\n\n"),
-    ...(issue.comments || [])
-      .filter(c => !(c.body || "").startsWith("[remote-bridge]"))
+    ...comments
+      .filter(c => !/^(allow|deny)\s+[a-zA-Z0-9-]+$/i.test(String(c.body || "").trim()))
       .map(c => String(c.body || "")),
   ].filter(t => t.trim());
 
