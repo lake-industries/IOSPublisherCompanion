@@ -254,21 +254,23 @@ async function chatWithHistory(messages, cfg) {
   return { text: `[stopped after ${MAX_TOOL_ROUNDS} tool rounds]` + toolNotes.join(""), model: model.name || model.id };
 }
 
-/** Append a user message to a conversation and run the assistant turn. */
+/** Append a user message to a conversation and run the assistant turn.
+ *  Accepts the config object or the () => config accessor. */
 async function conversationTurn(cfg, id, text, title) {
-  let conv = readConv(cfg, id);
+  const c = typeof cfg === "function" ? cfg() : cfg;
+  let conv = readConv(c, id);
   if (!conv) {
     conv = { id, title: title || text.slice(0, 60), messages: [] };
   }
   conv.messages.push({ role: "user", text: String(text), at: new Date().toISOString() });
-  writeConv(cfg, conv);
+  writeConv(c, conv);
   try {
-    const out = await chatWithHistory(conv.messages, cfg);
+    const out = await chatWithHistory(conv.messages, c);
     conv.messages.push({ role: "assistant", text: out.text, model: out.model, at: new Date().toISOString() });
   } catch (err) {
     conv.messages.push({ role: "assistant", text: `[bridge error] ${String(err && err.message || err)}`, at: new Date().toISOString() });
   }
-  writeConv(cfg, conv);
+  writeConv(c, conv);
   return conv;
 }
 
@@ -373,7 +375,7 @@ function activate(context) {
         try {
           const { text, title } = JSON.parse(body || "{}");
           if (!text) throw new Error("message needs text");
-          const conv = await conversationTurn(cfg(), id, text, title);
+          const conv = await conversationTurn(cfg, id, text, title);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, conversation: conv }));
         } catch (err) {
@@ -441,6 +443,7 @@ function activate(context) {
   };
   const issueSeconds = Math.max(15, Number(cfg().get("issuePollSeconds") || 30));
   const issueTimer = setInterval(issuePoll, issueSeconds * 1000);
+  issuePoll();
 
   context.subscriptions.push({
     dispose: () => {
@@ -544,7 +547,7 @@ async function runChatIssue(cfg, repo, issue) {
 
   for (const text of pending) {
     try {
-      const conv = await conversationTurn(cfg(), convId, text, prompt0.slice(0, 60) || convId);
+      const conv = await conversationTurn(cfg, convId, text, prompt0.slice(0, 60) || convId);
       const reply = conv.messages[conv.messages.length - 1];
       if (reply && reply.role === "assistant") {
         await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", `[remote-bridge]\n\n${reply.text}`]);

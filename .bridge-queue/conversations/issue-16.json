@@ -1,0 +1,17 @@
+{
+  "id": "issue-16",
+  "title": "Can you create a text file with 10 random characters named “",
+  "messages": [
+    {
+      "role": "user",
+      "text": "Can you create a text file with 10 random characters named “sometext.txt”?",
+      "at": "2026-12-13T23:34:28.417Z"
+    },
+    {
+      "role": "assistant",
+      "text": "[mock] got 1 tool result(s): fileA.txt, fileB.txt",
+      "model": "Mock Copilot",
+      "at": "2026-12-13T23:34:28.419Z"
+    }
+  ]
+}

@@ -77,10 +77,11 @@ const mockModel = {
       .join(" ");
     const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
     const toolResults = (last.content || []).filter(p => p instanceof LanguageModelToolResultPart);
+    const anyToolResults = messages.some(m => (m.content || []).some(p => p instanceof LanguageModelToolResultPart));
     const parts = [];
-    if (hasTools && toolResults.length === 0 && /danger/i.test(lastText)) {
+    if (hasTools && !anyToolResults && /danger/i.test(lastText)) {
       parts.push(new LanguageModelToolCallPart("call-d1", "mock_dangerous", { target: "important.txt" }));
-    } else if (hasTools && toolResults.length === 0 && requestCount >= 1 && !messages.some(m => (m.content || []).some(p => p instanceof LanguageModelToolResultPart))) {
+    } else if (hasTools && !anyToolResults) {
       parts.push(new LanguageModelToolCallPart("call-1", "mock_list_files", { path: "." }));
     } else if (toolResults.length > 0) {
       parts.push(new LanguageModelTextPart(`[mock] got ${toolResults.length} tool result(s): ` +
@@ -180,4 +181,7 @@ const ext = require(path.join(__dirname, "..", "extension.js"));
   }
   console.log(`issue poll against ${ISSUE_REPO} (live gh); queue repo at ${REPO}`);
   console.log(`HTTP live on :${settings.port} — server stays up (Ctrl+C to stop)`);
+  // Faster polling for live use: queue cycle 30s, issue cycle 30s.
+  settings.pollSeconds = 30;
+  settings.issuePollSeconds = 30;
 })();
