@@ -108,21 +108,27 @@ async function chatWithHistory(messages, cfg) {
     if (calls.length === 0) {
       return { text: text + toolNotes.join(""), model: model.name || model.id };
     }
-    // Assistant turn with tool calls, then a tool-result turn per call
+    // Assistant turn carrying the tool calls, then a USER-role message with
+    // one tool-result part per call (the API contract; role-less messages
+    // with result parts are rejected by some versions).
     lmMessages.push(vscode.LanguageModelChatMessage.Assistant(calls));
+    const resultParts = [];
     for (const call of calls) {
-      let result;
+      let content;
       try {
-        result = await vscode.lm.invokeTool(call.name, { input: call.input, toolInvocationToken: null }, cts.token);
+        // Outside a chat request, toolInvocationToken must be `undefined`
+        // (the token type is `never` from a chat request); tools that need
+        // confirmation show UI or fail visibly, captured below.
+        const result = await vscode.lm.invokeTool(call.name, { input: call.input, toolInvocationToken: undefined }, cts.token);
+        content = result.content;
       } catch (err) {
         const note = `tool ${call.name} blocked or failed: ${String(err && err.message || err)}`;
         toolNotes.push(`\n\n[${note}]`);
-        result = { content: [new vscode.LanguageModelTextPart(note)] };
+        content = [new vscode.LanguageModelTextPart(note)];
       }
-      lmMessages.push(new vscode.LanguageModelChatMessage([
-        new vscode.LanguageModelToolResultPart(call.callId, result.content),
-      ]));
+      resultParts.push(new vscode.LanguageModelToolResultPart(call.callId, content));
     }
+    lmMessages.push(vscode.LanguageModelChatMessage.User(resultParts));
   }
   return { text: `[stopped after ${MAX_TOOL_ROUNDS} tool rounds]` + toolNotes.join(""), model: model.name || model.id };
 }
@@ -148,7 +154,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "3";
+const BRIDGE_VERSION = "3.1";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
