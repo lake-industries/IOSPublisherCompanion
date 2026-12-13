@@ -33,11 +33,11 @@ working sessions. Newest context at top of each section.
   audioout (speaker). Built-in mic/speaker; USB interface = session route.
 - Fullscreen simulation, Swift Preview (read-only generated SwiftUI from
   graphs), Type Editor (full custom-type authoring)
-- **Remote loop**: Remote tab drives Copilot/shell/file-edit tasks on the
-  Mac via the Remote Task Bridge VS Code extension (local HTTP over Wi-Fi;
-  no token on the phone). TestFlight CI pipeline (GitHub Actions macOS
-  runner builds on push to main → TestFlight) is wired; secrets documented
-  in TESTFLIGHT.md.
+- **Remote loop**: Remote tab drives Copilot tasks via GitHub issues on
+  the queue repo (works; local HTTP failed on user's network, bridge
+  extension still available for Mac-local use). TestFlight CI pipeline
+  (GitHub Actions macOS runner builds on push to main → TestFlight) is
+  wired; secrets documented in TESTFLIGHT.md.
 - Graphs persist per-project in AsyncStorage
 
 ---
@@ -73,6 +73,30 @@ working sessions. Newest context at top of each section.
    shared values; JS gesture logic untouched; no worklet→JS callbacks, no
    cross-thread gesture relations. Isolated, single-purpose, revertible.
    Do not fold in unrelated gesture changes.
+
+## Remote loop — empirical findings (Dec 2025)
+
+Verified against the live queue repo (ipc-task-queue issues #1–#6):
+
+- **GitHub issues = task dispatch, not chat.** Assigning an issue to
+  Copilot spins up a full coding-agent session whose deliverable is a
+  draft PR ("Fixes #N"), even for no-code asks — a "reply with PONG"
+  issue got its answer in the PR body, not the issue comments. Right
+  shape for PR-producing tasks (fix/add/refactor); wrong shape for
+  conversational chat.
+- **Attribution quirk**: agent-authored PRs appear under the *triggering
+  user's* account (lake-industries), not a Copilot bot. Seeing "yourself"
+  open PRs/reference issues is normal; it is not the bridge.
+- **Failure mode**: insufficient Copilot AI credits = the agent never
+  starts; it leaves an error comment on the issue. Retry by commenting
+  (assign alone won't re-trigger).
+- **Clutter policy (when we automate)**: each task = 1 issue + 1 draft PR
+  + 1 branch. App-side cleanup should auto-close issues and delete merged
+  branches after consuming results. A single long-lived issue as a chat
+  relay is explicitly rejected (timeline truncation, paginated API,
+  growing agent context, no per-comment sessions).
+- **Chat tier is separate**: near-term = Copilot Chat in the GitHub
+  mobile/web app; target = in-app chat surface (below).
 
 ## Deferred / future
 
@@ -115,6 +139,14 @@ working sessions. Newest context at top of each section.
   escape hatch for hardware iOS won't touch.
 - **GitHub document sync** (projects/types as JSON in a repo, editable
   on-device; no-Mac content loop).
+- **Unified in-app chat history with routing/forwarding** — one
+  conversation log owned by the app; outbound messages route to whatever
+  backend is reachable (Copilot Chat cloud, issue-dispatch tasks, local
+  bridge when on Wi-Fi), inbound replies stitched back into the same
+  thread regardless of source. Open question: whether the HANDOFF schema
+  extends to carry conversation state, or chat needs its own sync
+  document. This is the "chat feel" endgame — device-specific chats must
+  not stay siloed per surface.
 - **Type packs** (share custom types; namespacing later).
 - **Subgraphs-as-custom-types** (a group of nodes becomes a reusable node).
 - **Two-way Swift editing** (editable Swift with a bridge back to the
