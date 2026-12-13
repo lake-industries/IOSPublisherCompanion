@@ -275,7 +275,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "4.0";
+const BRIDGE_VERSION = "4.0.1";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -565,10 +565,12 @@ async function runChatIssue(cfg, repo, issue) {
 function parseIssueTask(issue) {
   const title = String(issue.title || "");
   const body = String(issue.body || "");
-  if (/^selfupdate\b/i.test(title.trim())) {
+  // Command keywords win over the "chat:" prefix, so "chat: selfupdate"
+  // still runs the selfupdate (observed: a user typed exactly that).
+  if (/\bselfupdate\b/i.test(title)) {
     return { id: `issue-${issue.number}`, type: "selfupdate" };
   }
-  if (/^bridgestatus\b/i.test(title.trim())) {
+  if (/\bbridgestatus\b/i.test(title)) {
     return { id: `issue-${issue.number}`, type: "bridgestatus" };
   }
   const m = title.match(/^(chat|shell|edit)\s*:\s*(.*)$/is);
