@@ -99,9 +99,7 @@ working sessions. Newest context at top of each section.
    cross-thread gesture relations. Isolated, single-purpose, revertible.
    Do not fold in unrelated gesture changes.
 
-## Remote loop v2 — bridge-native chat (next up, Dec 2025)
-
-The GitHub-issues transport works but is clunky (Safari trip per task,
+## Remote loop v2 — bridge-native chat (next up, Dec 2025)The GitHub-issues transport works but is clunky (Safari trip per task,
 PR ceremony for chat). Target: the Remote tab as a persistent chat
 surface over the local bridge, when reachable.
 
@@ -140,8 +138,20 @@ surface over the local bridge, when reachable.
   log, renders from it; the bridge log is a sync source, not the primary
   store. Local-first so history survives bridge downtime; conflict-free
   append-only messages make the sync trivial.
-- **Out of scope for v2** (roadmap, not now): approval gates on agent
-  actions, edit-task UX from the thread, multi-device presence.
+- **Approval gates — concrete mechanism** (was "out of scope", now
+  designed, build after bridge v3 proves out): when a tool call requires
+  confirmation, the bridge parks it as a pending approval in the queue
+  repo ({id, tool, args, requestedAt, expiresAt}); the phone polls and
+  renders Allow/Deny with the full action detail (which file, what
+  command); the verdict posts back and the bridge resumes or denies the
+  call. Precedent: Copilot agent mode / MCP elicitation / Claude Code
+  permission mode — agent surfaces a structured request, remote UI
+  collects the human's decision. Tapering rules: blanket allow/deny per
+  call first (per-tool standing rules later), approvals expire (~10 min)
+  as denied so walk-aways never hang the loop, and the phone must show
+  exactly what it's approving (no blind rubber stamp).
+- **Out of scope for v2** (roadmap, not now): edit-task UX from the
+  thread, multi-device presence.
 
 ## Remote loop — empirical findings (Dec 2025)
 
