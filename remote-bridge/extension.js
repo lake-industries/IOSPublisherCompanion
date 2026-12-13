@@ -39,7 +39,8 @@ function logError(msg) {
  *  { id, title, messages: [{ role, text, at }] }. Role: "user" | "assistant".
  *  Append-only per message, so app/bridge never conflict on writes. */
 function convPath(cfg, id) {
-  return path.join(String(cfg().get("repoPath") || ""), CONVERSATIONS, `${String(id).replace(/[^a-zA-Z0-9_-]/g, "")}.json`);
+  const c = typeof cfg === "function" ? cfg() : cfg;
+  return path.join(String(c.get("repoPath") || ""), CONVERSATIONS, `${String(id).replace(/[^a-zA-Z0-9_-]/g, "")}.json`);
 }
 
 function readConv(cfg, id) {
@@ -51,14 +52,16 @@ function readConv(cfg, id) {
 }
 
 function writeConv(cfg, conv) {
-  const dir = path.join(String(cfg().get("repoPath") || ""), CONVERSATIONS);
+  const c = typeof cfg === "function" ? cfg() : cfg;
+  const dir = path.join(String(c.get("repoPath") || ""), CONVERSATIONS);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(convPath(cfg, conv.id), JSON.stringify(conv, null, 2));
+  fs.writeFileSync(convPath(c, conv.id), JSON.stringify(conv, null, 2));
 }
 
 function listConvs(cfg) {
+  const c = typeof cfg === "function" ? cfg() : cfg;
   try {
-    const dir = path.join(String(cfg().get("repoPath") || ""), CONVERSATIONS);
+    const dir = path.join(String(c.get("repoPath") || ""), CONVERSATIONS);
     return fs.readdirSync(dir)
       .filter(f => f.endsWith(".json"))
       .map(f => {
@@ -161,7 +164,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "3.3";
+const BRIDGE_VERSION = "3.4";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -259,7 +262,7 @@ function activate(context) {
         try {
           const { text, title } = JSON.parse(body || "{}");
           if (!text) throw new Error("message needs text");
-          const conv = await conversationTurn(cfg, id, text, title);
+          const conv = await conversationTurn(cfg(), id, text, title);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, conversation: conv }));
         } catch (err) {
@@ -391,7 +394,7 @@ async function runChatIssue(cfg, repo, issue) {
 
   for (const text of pending) {
     try {
-      const conv = await conversationTurn(cfg, convId, text, prompt0.slice(0, 60) || convId);
+      const conv = await conversationTurn(cfg(), convId, text, prompt0.slice(0, 60) || convId);
       const reply = conv.messages[conv.messages.length - 1];
       if (reply && reply.role === "assistant") {
         await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", `[remote-bridge]\n\n${reply.text}`]);
@@ -438,7 +441,7 @@ function parseIssueTask(issue) {
 function gh(args) {
   return new Promise((resolve) => {
     execFile("gh", args, {}, (err, stdout, stderr) => {
-      if (err) console.error(`remoteBridge gh ${args[0]}:`, stderr || err.message);
+      if (err) logError(`gh ${args[0]} failed: ${stderr || err.message}`);
       resolve({ err, stdout, stderr });
     });
   });
@@ -447,8 +450,8 @@ function gh(args) {
 function ghJson(args) {
   return new Promise((resolve) => {
     execFile("gh", args, { maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
-      if (err) { resolve(null); return; }
-      try { resolve(JSON.parse(stdout)); } catch { resolve(null); }
+      if (err) { logError(`gh ${args[0]} failed: ${err.message}`); resolve(null); return; }
+      try { resolve(JSON.parse(stdout)); } catch { logError(`gh ${args[0]}: invalid JSON output`); resolve(null); }
     });
   });
 }

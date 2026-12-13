@@ -54,6 +54,18 @@ developed cross-machine with the goal of phone-driven development.
   clone. A stale copy is the first suspect whenever bridge behavior
   doesn't match the latest commit (observed Dec 2025: v3 tool-calling
   never loaded because the installed copy was still v2).
+  **Second suspect: `gh` not on the extension's PATH** — execFile uses
+  VS Code's process env; a Homebrew `gh` (/opt/homebrew/bin) is invisible
+  to GUI-launched VS Code. Symptom: toast fine, total GitHub silence
+  (observed Dec 2025: selfupdate + chat issues all unanswered).
+  `bridgestatus` (v3.3+) reports captured gh errors in the issue thread.
+- **Bridge test harness**: `remote-bridge/test/harness.js` runs the real
+  extension.js under plain Node with a mocked vscode API (settings via
+  RB_* env vars; mock LM streams a tool call on the first tools-enabled
+  turn). Lets any machine with Node verify conversation persistence,
+  the tool-call loop, and HTTP endpoints without VS Code. Verified
+  v3.4 end-to-end this way: tool call → result → follow-up turn →
+  conversation list.
   Task sources: local HTTP (same Wi-Fi), git queue repo, GitHub issues.
   Needs `gh` CLI logged in on the Mac for the issues path. Chat turns use
   `vscode.lm` with vendor "copilot"; the LM Chat Provider API means other
