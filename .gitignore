@@ -58,3 +58,5 @@ watchman-error.log
 
 # Misc
 .watchmanconfig
+
+.bridge-queue/
