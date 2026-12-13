@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -23,8 +23,139 @@ import {
   openIssue,
   fetchIssueResults,
   IssueResult,
+  listConversations,
+  fetchConversation,
+  postConversationMessage,
+  ConversationSummary,
+  Conversation,
 } from '../services/bridge';
 import { uuid } from '../utils/uuid';
+
+/** Persistent chat over the bridge: conversation list, thread, compose.
+ *  The bridge (Mac) owns the store; the phone polls for new messages. */
+const ChatView: React.FC<{ host: string }> = ({ host }) => {
+  const [convs, setConvs] = useState<ConversationSummary[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [active, setActive] = useState<Conversation | null>(null);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+
+  // Poll the conversation list
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      const list = await listConversations(host);
+      if (!cancelled) setConvs(list);
+    };
+    poll();
+    const t = setInterval(poll, 6000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [host]);
+
+  // Poll the active thread
+  useEffect(() => {
+    if (!activeId) return;
+    let cancelled = false;
+    const poll = async () => {
+      const conv = await fetchConversation(host, activeId);
+      if (!cancelled && conv && activeRef.current === activeId) setActive(conv);
+    };
+    poll();
+    const t = setInterval(poll, 4000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [host, activeId]);
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    try {
+      const id = activeId ?? uuid().slice(0, 8);
+      const conv = await postConversationMessage(host, id, text, text.slice(0, 60));
+      setActiveId(conv.id);
+      setActive(conv);
+      setDraft('');
+      Keyboard.dismiss();
+    } catch (e) {
+      Alert.alert('Send failed', e instanceof Error ? e.message : String(e));
+    }
+    setSending(false);
+  };
+
+  // Thread view
+  if (activeId) {
+    return (
+      <View style={{ flex: 1 }}>
+        <View style={styles.threadHeader}>
+          <TouchableOpacity onPress={() => { setActiveId(null); setActive(null); }}>
+            <Text style={styles.link}>‹ chats</Text>
+          </TouchableOpacity>
+          <Text style={styles.threadTitle} numberOfLines={1}>{active?.title ?? activeId}</Text>
+        </View>
+        <ScrollView style={styles.thread} contentContainerStyle={{ paddingBottom: 8 }}>
+          {(active?.messages ?? []).map((m, i) => (
+            <View
+              key={i}
+              style={[styles.bubble, m.role === 'user' ? styles.bubbleUser : styles.bubbleBot]}
+            >
+              <Text style={[styles.bubbleText, m.role === 'user' && styles.bubbleTextUser]} selectable>{m.text}</Text>
+            </View>
+          ))}
+          {active === null && <Text style={styles.empty}>Loading…</Text>}
+        </ScrollView>
+        <View style={styles.composeRow}>
+          <TextInput
+            style={[styles.input, { flex: 1 }]}
+            value={draft}
+            onChangeText={setDraft}
+            placeholder="Message…"
+            placeholderTextColor="#999"
+            multiline
+          />
+          <TouchableOpacity style={styles.sendBtn} onPress={send} disabled={sending}>
+            <Text style={styles.sendBtnText}>{sending ? '…' : 'Send'}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
+  // List view
+  return (
+    <View style={{ flex: 1 }}>
+      <ScrollView style={{ flex: 1 }}>
+        {convs.length === 0 ? (
+          <Text style={styles.empty}>No conversations yet. Start one below.</Text>
+        ) : (
+          convs.map(c => (
+            <TouchableOpacity key={c.id} style={styles.convCard} onPress={() => setActiveId(c.id)}>
+              <Text style={styles.convTitle} numberOfLines={1}>{c.title}</Text>
+              <Text style={styles.convMeta}>
+                {c.messages} message{c.messages === 1 ? '' : 's'}
+                {c.lastAt ? ` · ${new Date(c.lastAt).toLocaleTimeString()}` : ''}
+              </Text>
+            </TouchableOpacity>
+          ))
+        )}
+      </ScrollView>
+      <View style={styles.composeRow}>
+        <TextInput
+          style={[styles.input, { flex: 1 }]}
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="Start a conversation…"
+          placeholderTextColor="#999"
+          multiline
+        />
+        <TouchableOpacity style={styles.sendBtn} onPress={send} disabled={sending}>
+          <Text style={styles.sendBtnText}>{sending ? '…' : 'Send'}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+};
 
 /**
  * Remote screen: send Copilot prompts, shell commands, and file edits to the
@@ -51,6 +182,10 @@ const RemoteScreen: React.FC = () => {
   const [issueRepoSet, setIssueRepoSet] = useState(false);
   const [issueResults, setIssueResults] = useState<IssueResult[]>([]);
   const [transport, setTransport] = useState<'local' | 'github'>('github');
+
+  // Main view mode: dispatch form (existing) or persistent chat (bridge v2)
+  const [viewMode, setViewMode] = useState<'dispatch' | 'chat'>('chat');
+  const [chatAvailable, setChatAvailable] = useState(false);
 
   useEffect(() => {
     getIssueRepo().then(r => {
@@ -81,11 +216,24 @@ const RemoteScreen: React.FC = () => {
     getBridgeHost().then(h => {
       if (h) {
         setHost(h);
-        ping(h).then(ok => setConnected(ok));
+        ping(h).then(ok => {
+          setConnected(ok);
+          setChatAvailable(ok);
+        });
       }
       setChecking(false);
     });
   }, []);
+
+  // Re-check bridge reachability whenever local transport is selected
+  useEffect(() => {
+    if (transport !== 'local' || !host) return;
+    ping(host).then(ok => {
+      setConnected(ok);
+      setChatAvailable(ok);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transport]);
 
   // Poll for finished results while connected
   useEffect(() => {
@@ -283,6 +431,27 @@ const RemoteScreen: React.FC = () => {
           : `Mac bridge: ${host}`}
       </Text>
 
+      {chatAvailable && (
+        <View style={styles.transportRow}>
+          <TouchableOpacity
+            style={[styles.transportBtn, viewMode === 'chat' && styles.transportBtnOn]}
+            onPress={() => setViewMode('chat')}
+          >
+            <Text style={[styles.transportText, viewMode === 'chat' && styles.transportTextOn]}>Chat</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.transportBtn, viewMode === 'dispatch' && styles.transportBtnOn]}
+            onPress={() => setViewMode('dispatch')}
+          >
+            <Text style={[styles.transportText, viewMode === 'dispatch' && styles.transportTextOn]}>Tasks</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {viewMode === 'chat' && chatAvailable ? (
+        <ChatView host={host} />
+      ) : (
+      <>
       <Text style={styles.label}>Copilot prompt</Text>
       <TextInput
         style={[styles.input, styles.multiline]}
@@ -425,6 +594,8 @@ const RemoteScreen: React.FC = () => {
           )}
         </ScrollView>
       )}
+      </>
+      )}
     </View>
   );
 };
@@ -491,6 +662,39 @@ const styles = StyleSheet.create({
   },
   resultMeta: { fontSize: 11, color: '#666', marginBottom: 6, fontFamily: 'Courier New' },
   resultOutput: { fontSize: 12, color: '#000', fontFamily: 'Courier New' },
+  convCard: {
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+  },
+  convTitle: { fontSize: 15, fontWeight: '600', color: '#000' },
+  convMeta: { fontSize: 12, color: '#666', marginTop: 2 },
+  threadHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  threadTitle: { fontSize: 15, fontWeight: '600', color: '#000', marginLeft: 10, flex: 1 },
+  thread: { flex: 1 },
+  bubble: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+    maxWidth: '85%',
+  },
+  bubbleUser: { backgroundColor: '#007AFF', alignSelf: 'flex-end' },
+  bubbleBot: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#e0e0e0', alignSelf: 'flex-start' },
+  bubbleText: { fontSize: 14, color: '#000' },
+  bubbleTextUser: { color: '#fff' },
+  composeRow: { flexDirection: 'row', alignItems: 'flex-end', marginTop: 8 },
+  sendBtn: {
+    backgroundColor: '#007AFF',
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    marginLeft: 8,
+  },
+  sendBtnText: { color: '#fff', fontSize: 14, fontWeight: '600' },
 });
 
 export default RemoteScreen;

@@ -115,6 +115,12 @@ surface over the local bridge, when reachable.
 - **App side**: Remote tab becomes conversation list + thread view +
   compose box; polls the active thread (3-5s); falls back to the issues
   UI when the bridge is unreachable. Phone never holds a token.
+  STATUS (Dec 2025): ChatView built (list/thread/compose, 4-6s polling,
+  auto-shows when the bridge is reachable; dispatch form preserved under
+  "Tasks"). CAVEAT: chat rides the local Wi-Fi bridge, which was blocked
+  on the user's network — needs a reachability retest (Windows firewall
+  vs AP client isolation); VPN tunnel (Tailscale) is the workaround if
+  it persists.
 - **Unified history (the agreed endgame)**: app owns the conversation
   log, renders from it; the bridge log is a sync source, not the primary
   store. Local-first so history survives bridge downtime; conflict-free
