@@ -112,6 +112,11 @@ surface over the local bridge, when reachable.
   backed by vscode.lm with per-conversation message history so follow-ups
   keep context (today every chat task is stateless). Keep the issue
   transport as the off-LAN fallback (it feeds the same conversations).
+  DONE (Dec 2025): a `chat:` issue IS a conversation (id issue-<number>) —
+  the opener starts it, each non-bridge comment is a user turn, assistant
+  turns are commented back, and the issue stays open until closed.
+  Multi-turn chat works over GitHub alone (Safari comments), no LAN, and
+  issue-sourced chats land in the same store the Chat UI reads.
 - **App side**: Remote tab becomes conversation list + thread view +
   compose box; polls the active thread (3-5s); falls back to the issues
   UI when the bridge is unreachable. Phone never holds a token.

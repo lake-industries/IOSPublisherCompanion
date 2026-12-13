@@ -288,6 +288,13 @@ async function runIssueCycle(cfg) {
   const issues = await ghJson(["issue", "list", "--repo", repo, "--state", "open", "--json", "number,title,body,comments"]);
   if (!Array.isArray(issues)) return;
   for (const issue of issues) {
+    // "chat:" issues map onto bridge conversations: the title/body starts
+    // conversation issue-<number>, each non-bridge comment continues it,
+    // assistant turns are commented back. User closes it when done.
+    if (/^chat\s*:/i.test(String(issue.title || ""))) {
+      await runChatIssue(cfg, repo, issue);
+      continue;
+    }
     // skip if we already answered (our marker comment)
     const answered = (issue.comments || []).some(c => (c.body || "").startsWith("[remote-bridge]"));
     if (answered) continue;
@@ -297,6 +304,33 @@ async function runIssueCycle(cfg) {
     const comment = `[remote-bridge] ${result.ok ? "ok" : "error"}\n\n${result.output || ""}`;
     await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", comment]);
     await gh(["issue", "close", String(issue.number), "--repo", repo]);
+  }
+}
+
+/** A "chat:" issue is a conversation: issue-<number>. The opener plus every
+ *  non-bridge comment are user turns; each new user turn gets an assistant
+ *  reply commented back. No-op when nothing is new. */
+async function runChatIssue(cfg, repo, issue) {
+  const convId = `issue-${issue.number}`;
+  const prompt0 = String(issue.title || "").replace(/^chat\s*:\s*/i, "");
+  const userTurns = [
+    [prompt0, String(issue.body || "")].filter(Boolean).join("\n\n"),
+    ...(issue.comments || [])
+      .filter(c => !(c.body || "").startsWith("[remote-bridge]"))
+      .map(c => String(c.body || "")),
+  ].filter(t => t.trim());
+
+  const existing = readConv(cfg, convId);
+  const seenUser = existing ? existing.messages.filter(m => m.role === "user").length : 0;
+  const pending = userTurns.slice(seenUser);
+  if (pending.length === 0) return;
+
+  for (const text of pending) {
+    const conv = await conversationTurn(cfg, convId, text, prompt0.slice(0, 60) || convId);
+    const reply = conv.messages[conv.messages.length - 1];
+    if (reply && reply.role === "assistant") {
+      await gh(["issue", "comment", String(issue.number), "--repo", repo, "--body", `[remote-bridge]\n\n${reply.text}`]);
+    }
   }
 }
 
