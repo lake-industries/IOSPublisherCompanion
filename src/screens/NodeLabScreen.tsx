@@ -1095,21 +1095,30 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
   const multiSelectedRef = useRef(multiSelected);
   multiSelectedRef.current = multiSelected;
 
-  // Spawn a pin attached to a node directly (tap-pin-then-node path)
+  // Spawn a pin attached to a node directly (tap-pin-then-node path).
+  // Same-category rule: a node can hold only one `profile` pin (assigning
+  // replaces); other categories stack beside the anchor.
   const assignPinTo = useCallback((assigns: string, targetId: string) => {
     setGraph(prev => {
       const target = prev.nodes.find(n => n.id === targetId);
       if (!target) return prev;
+      const category = assigns.split(':')[0];
+      const catOf = (n: GraphNode) => String(n.params?.assigns ?? '').split(':')[0];
+      let nodes = prev.nodes;
+      if (category === 'profile') {
+        nodes = nodes.filter(n => !(n.kind === 'pin' && n.attachedTo === targetId && catOf(n) === 'profile'));
+      }
+      const stackIdx = nodes.filter(n => n.kind === 'pin' && n.attachedTo === targetId && catOf(n) === category).length;
       const { dx, dy } = pinDockOffset(assigns);
       const pin: GraphNode = {
         id: uuid().slice(0, 8),
         kind: 'pin',
-        x: target.x + dx,
+        x: target.x + dx + stackIdx * 30,
         y: target.y + dy,
         attachedTo: targetId,
         params: { assigns },
       };
-      const next = { ...prev, nodes: [...prev.nodes, pin] };
+      const next = { ...prev, nodes: [...nodes, pin] };
       commitRef.current(next);
       return next;
     });
@@ -1134,8 +1143,18 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       if (bestId && bestId !== pin.attachedTo) {
         // dropped on a different node: reassign (move) this pin
         const target = prev.nodes.find(n => n.id === bestId)!;
-        const { dx, dy } = pinDockOffset(String(pin.params?.assigns ?? ''));
-        nodes = prev.nodes.map(n => n.id === id ? { ...n, attachedTo: bestId!, x: target.x + dx, y: target.y + dy } : n);
+        const assigns = String(pin.params?.assigns ?? '');
+        const category = assigns.split(':')[0];
+        const catOf = (n: GraphNode) => String(n.params?.assigns ?? '').split(':')[0];
+        // profile pins replace on the new target; others stack
+        if (category === 'profile') {
+          nodes = prev.nodes.filter(n => !(n.kind === 'pin' && n.id !== id && n.attachedTo === bestId && catOf(n) === 'profile'));
+        } else {
+          nodes = prev.nodes;
+        }
+        const stackIdx = nodes.filter(n => n.kind === 'pin' && n.id !== id && n.attachedTo === bestId && catOf(n) === category).length;
+        const { dx, dy } = pinDockOffset(assigns);
+        nodes = nodes.map(n => n.id === id ? { ...n, attachedTo: bestId!, x: target.x + dx + stackIdx * 30, y: target.y + dy } : n);
       } else if (bestId === pin.attachedTo) {
         nodes = prev.nodes; // still on same node: keep
       } else {

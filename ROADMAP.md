@@ -59,9 +59,11 @@ working sessions. Newest context at top of each section.
 
 ## Queued (next up, rough order)
 
-1. **Pin menu ergonomics** — tighten ring packing; auto-populate palette
-   from profiles/tabs; pin auto-dock to type-specific anchor inside/over
-   nodes; decide same-category multi-assignment (replace vs stacked viz).
+1. **Pin menu ergonomics** — DONE: same-category rule (profile pins
+   replace on a node; other categories stack beside the anchor, 30px
+   steps), applied on assign, reassign, and lasso bulk-assign. REMAINING:
+   tighten ring packing on collapsed nodes; auto-populate palette beyond
+   profiles/tabs; pin auto-dock to type-specific anchor inside/over nodes.
 2. **App Config vs Node Config** — App Config is app-global; limit to one
    per graph (enforce at placement or by design). Node Config for
    per-node settings.
