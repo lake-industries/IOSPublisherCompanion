@@ -34,6 +34,8 @@ const settings = {
   issuePollSeconds: 9999,
   chatTools: true,
   port: 39999,
+  peerBridge: process.env.RB_PEERBRIDGE || "",
+  remoteApprovals: true,
 };
 
 // --- Minimal vscode API mock ---
