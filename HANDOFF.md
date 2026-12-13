@@ -42,13 +42,19 @@ developed cross-machine with the goal of phone-driven development.
 - **GitHub Actions + TestFlight** pipeline: secrets documented in
   TESTFLIGHT.md (ASC API key, match certs repo, bundle id).
 - **Remote bridge**: `remote-bridge/` is a plain-JS VS Code extension (no
-  build). Installed by copying into `~/.vscode/extensions/remote-task-bridge/`.
+  build). Installed by COPYING into `~/.vscode/extensions/remote-task-bridge/`
+  — pulling the repo does NOT update the installed copy; recopy
+  extension.js + package.json, then reload the window (Developer: Reload
+  Window). The activation toast (bottom-right notification; bell icon
+  shows missed ones) and /ping report the version — a stale copy is the
+  first suspect whenever bridge behavior doesn't match the latest commit
+  (observed Dec 2025: v3 tool-calling never loaded because the installed
+  copy was still v2).
   Task sources: local HTTP (same Wi-Fi), git queue repo, GitHub issues.
   Needs `gh` CLI logged in on the Mac for the issues path. Chat turns use
   `vscode.lm` with vendor "copilot"; the LM Chat Provider API means other
   models (Kimi etc., BYOK) can register as vendors — model vendor is a
-  future setting, not a redesign. RELOAD the VS Code window after pulling
-  extension changes; the activation toast + /ping report the version.
+  future setting, not a redesign.
 - **No secrets in the repo or chat.** PATs live only in the Mac's git/gh
   credential store or the app's on-device AsyncStorage.
 - **Xcode build baseline (Dec 2025): ~50 warnings, 0 errors.** Mostly pod
