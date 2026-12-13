@@ -125,6 +125,14 @@ surface over the local bridge, when reachable.
   with a note, everything else runs; `remoteBridge.chatTools: false`
   reverts to prompt-only. This is the "as close to the chat panel as an
   extension can get" layer; the panel itself has no write API.
+  v3.4 STATUS (Dec 2025): tool loop + conversation persistence verified
+  end-to-end via remote-bridge/test/harness.js on the PC. Mac is stuck
+  at v3.2 with total GitHub silence (selfupdate also unanswered) —
+  prime suspect is `gh` not on the extension host PATH. NEXT STEPS on
+  the Mac when resumed: post `selfupdate` (if silent too → gh-PATH
+  confirmed → fix by symlinking gh to /usr/local/bin or launching VS
+  Code from a shell once); reload; confirm v3.4 toast; post
+  `bridgestatus` and read the reported errors.
 - **App side**: Remote tab becomes conversation list + thread view +
   compose box; polls the active thread (3-5s); falls back to the issues
   UI when the bridge is unreachable. Phone never holds a token.
