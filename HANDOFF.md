@@ -43,13 +43,17 @@ developed cross-machine with the goal of phone-driven development.
   TESTFLIGHT.md (ASC API key, match certs repo, bundle id).
 - **Remote bridge**: `remote-bridge/` is a plain-JS VS Code extension (no
   build). Installed by COPYING into `~/.vscode/extensions/remote-task-bridge/`
-  — pulling the repo does NOT update the installed copy; recopy
-  extension.js + package.json, then reload the window (Developer: Reload
-  Window). The activation toast (bottom-right notification; bell icon
-  shows missed ones) and /ping report the version — a stale copy is the
-  first suspect whenever bridge behavior doesn't match the latest commit
-  (observed Dec 2025: v3 tool-calling never loaded because the installed
-  copy was still v2).
+  — pulling the repo does NOT update the installed copy. **From v3.2 the
+  bridge updates itself**: post an issue titled exactly `selfupdate` on
+  the queue repo; the bridge pulls the app repo and recopies its own
+  files (built-in commands, no shell allowlist), then comments a
+  step-by-step log. Only the window reload is manual (VS Code can't
+  reload its own running extension); the activation toast confirms the
+  new version. Uses remoteBridge.appRepoPath (falls back to
+  editRepoPath, then repoPath) — set it to the Mac's IOSPublisherCompanion
+  clone. A stale copy is the first suspect whenever bridge behavior
+  doesn't match the latest commit (observed Dec 2025: v3 tool-calling
+  never loaded because the installed copy was still v2).
   Task sources: local HTTP (same Wi-Fi), git queue repo, GitHub issues.
   Needs `gh` CLI logged in on the Mac for the issues path. Chat turns use
   `vscode.lm` with vendor "copilot"; the LM Chat Provider API means other

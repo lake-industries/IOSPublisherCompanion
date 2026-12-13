@@ -154,7 +154,7 @@ async function conversationTurn(cfg, id, text, title) {
 // Bump on behavior changes; /ping and the activation message report it so
 // stale Mac installs are diagnosable ("command not allowlisted: chat:" =
 // bridge older than v2).
-const BRIDGE_VERSION = "3.1";
+const BRIDGE_VERSION = "3.2";
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -392,12 +392,16 @@ async function runChatIssue(cfg, repo, issue) {
 }
 
 // Issue title is the command shorthand; body carries the payload.
-//   title: "chat: <prompt>"  (body optional extra context)
+//   title: "chat: <prompt>"  (body optional extra context; conversation)
 //   title: "shell: <command>"
 //   title: "edit: <file>"  body: JSON {find, replace}
+//   title: "selfupdate"    (pull app repo + recopy this extension)
 function parseIssueTask(issue) {
   const title = String(issue.title || "");
   const body = String(issue.body || "");
+  if (/^selfupdate\b/i.test(title.trim())) {
+    return { id: `issue-${issue.number}`, type: "selfupdate" };
+  }
   const m = title.match(/^(chat|shell|edit)\s*:\s*(.*)$/is);
   if (!m) return null;
   const kind = m[1].toLowerCase();
@@ -451,6 +455,15 @@ async function runTask(task, cfg) {
       // Replace `find` with `replace` in `file` within `repoPath` (defaults to
       // the queue repo's parent workspace if set), commit, and push.
       const out = await editFile(task, cfg);
+      return out;
+    }
+    if (task.type === "selfupdate") {
+      // Pull the app repo and recopy the extension into
+      // ~/.vscode/extensions/remote-task-bridge/. Built-in commands only
+      // (no shell allowlist needed); the window reload is still manual —
+      // VS Code cannot reload its own running extension. The activation
+      // toast reports the new version so success is visible.
+      const out = await selfUpdate(cfg);
       return out;
     }
     return { ...base, ok: false, output: `unknown task type: ${task.type}` };
@@ -544,6 +557,35 @@ function git(cwd, args) {
       resolve({ err, stdout, stderr });
     });
   });
+}
+
+/** Pull the app repo and recopy the extension into the VS Code extensions
+ *  dir. appRepoPath defaults to editRepoPath, then repoPath. Returns a
+ *  step-by-step log so failures name the step. */
+async function selfUpdate(cfg) {
+  const base = { id: undefined, finishedAt: new Date().toISOString() };
+  const appRepo = cfg.get("appRepoPath") || cfg.get("editRepoPath") || cfg.get("repoPath");
+  if (!appRepo) return { ...base, ok: false, output: "no app repo configured (remoteBridge.appRepoPath)" };
+  const log = [];
+  const pull = await git(String(appRepo), ["pull", "--ff-only"]);
+  log.push(pull.err ? `git pull FAILED: ${pull.stderr || pull.err.message}` : `git pull: ${String(pull.stdout).trim()}`);
+  if (pull.err) return { ...base, ok: false, output: log.join("\n") };
+
+  const extSrc = path.join(String(appRepo), "remote-bridge");
+  const extDst = path.join(require("os").homedir(), ".vscode", "extensions", "remote-task-bridge");
+  try {
+    fs.mkdirSync(extDst, { recursive: true });
+    for (const f of ["extension.js", "package.json"]) {
+      fs.copyFileSync(path.join(extSrc, f), path.join(extDst, f));
+      log.push(`copied ${f}`);
+    }
+    const pkg = JSON.parse(fs.readFileSync(path.join(extDst, "package.json"), "utf8"));
+    log.push(`installed extension version ${pkg.version} — reload the VS Code window to activate`);
+    return { ...base, ok: true, output: log.join("\n") };
+  } catch (err) {
+    log.push(`copy FAILED: ${String(err && err.message || err)}`);
+    return { ...base, ok: false, output: log.join("\n") };
+  }
 }
 
 function deactivate() {

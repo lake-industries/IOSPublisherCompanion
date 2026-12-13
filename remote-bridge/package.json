@@ -2,7 +2,7 @@
   "name": "remote-task-bridge",
   "displayName": "Remote Task Bridge",
   "description": "Watches a git task-queue repo and runs Copilot prompts and allowlisted shell commands on this machine, writing results back. Lets a remote client drive Copilot and builds without local network access.",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "publisher": "sean",
   "private": true,
   "engines": {
@@ -61,6 +61,11 @@
           "type": "boolean",
           "default": true,
           "description": "Attach Copilot's LM tools (file read/edit, workspace search, run task) to chat conversations. Tools needing user confirmation are skipped with a note; set false for prompt-only chat."
+        },
+        "remoteBridge.appRepoPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the IOSPublisherCompanion clone. Used by 'selfupdate' tasks to pull and recopy this extension. Defaults to editRepoPath, then repoPath."
         }
       }
     }
