@@ -149,11 +149,20 @@ surface over the local bridge, when reachable.
   v3.4 STATUS (Dec 2025): tool loop + conversation persistence verified
   end-to-end via remote-bridge/test/harness.js on the PC. Mac is stuck
   at v3.2 with total GitHub silence (selfupdate also unanswered) —
-  prime suspect is `gh` not on the extension host PATH. NEXT STEPS on
-  the Mac when resumed: post `selfupdate` (if silent too → gh-PATH
-  confirmed → fix by symlinking gh to /usr/local/bin or launching VS
-  Code from a shell once); reload; confirm v3.4 toast; post
-  `bridgestatus` and read the reported errors.
+  prime suspect is `gh` not on the extension host PATH.
+  UPDATE (later same day): ROOT CAUSE CONFIRMED-ish and ROUTED AROUND.
+  The Mac bridge is alive on the LAN (v4.0.1) and executes relayed shell
+  tasks fine; only its own GitHub polling is dead (gh PATH). New
+  topology, live and verified: phone -> PC bridge (harness, Node 22,
+  192.168.12.108:39999) -> Mac bridge (192.168.12.232:31415) via the
+  `macshell:` relay task type. `git --version` round-trip returned
+  Apple Git-157. Mac allowlist needs `gh` (and build commands) added
+  for full effect. The PC bridge runs detached; RB_PEERBRIDGE carries
+  the Mac's address. GitHub polling can move to the PC too once gh is
+  authed there (winget done; `gh auth login` is a browser flow).
+  NEXT STEPS on the Mac when resumed: add gh to remoteBridge.shellAllow
+  in VS Code settings; the GUI-PATH symlink becomes optional since
+  relayed tasks bypass it.
 - **App side**: Remote tab becomes conversation list + thread view +
   compose box; polls the active thread (3-5s); falls back to the issues
   UI when the bridge is unreachable. Phone never holds a token.
