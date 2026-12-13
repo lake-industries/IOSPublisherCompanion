@@ -70,6 +70,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const oscRefs = useRef<Record<string, any>>({});
   // gain node id -> native GainNode (live-updated from evaluated values)
   const gainRefs = useRef<Record<string, any>>({});
+  // filter node id -> native BiquadFilterNode (live-updated)
+  const filterRefs = useRef<Record<string, any>>({});
   // sampler node id -> 0 empty, 1 recording, 2 ready (state so cards + evaluator see it)
   const [samplerState, setSamplerState] = useState<Record<string, number>>({});
   // sampler node id -> captured PCM16 samples (in-memory; not persisted)
@@ -167,6 +169,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const audioOutNodes = schema.nodes.filter(n => n.kind === 'audioout');
   const oscNodes = schema.nodes.filter(n => n.kind === 'osc');
   const gainNodes = schema.nodes.filter(n => n.kind === 'gain');
+  const filterNodes = schema.nodes.filter(n => n.kind === 'filter');
   const samplerNodes = schema.nodes.filter(n => n.kind === 'sampler');
   // Audio Session node configures capture (rate/channels); absent = defaults.
   const audioSessionNode = schema.nodes.find(n => n.kind === 'audiosession');
@@ -239,26 +242,71 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   // Osc tone: driven imperatively by the tap toggle, not by an effect, so
   // there is no update loop. An osc sounds while it's On AND wired to an
   // Audio Out node, either directly or through a Gain node.
-  // Returns the gain node between this node and an audio-out, if any.
-  const gainInChain = (nodeId: string): GraphNode | null => {
-    for (const e of schema.edges) {
-      if (e.from !== nodeId) continue;
-      const g = gainNodes.find(gn => gn.id === e.to);
-      if (g && schema.edges.some(e2 => e2.from === g.id && audioOutNodes.some(o => o.id === e2.to))) {
-        return g;
+  // Walk the processor chain (gain/filter nodes) from a source toward an
+  // audio-out. Returns ordered processors and whether the chain reaches an
+  // audio-out (a direct source→audioout wire = empty chain, reachesOut).
+  const audioChain = (nodeId: string): { processors: GraphNode[]; reachesOut: boolean } => {
+    const processors: GraphNode[] = [];
+    const seen = new Set<string>([nodeId]);
+    let cur = nodeId;
+    for (;;) {
+      const outEdges = schema.edges.filter(ed => ed.from === cur);
+      const procEdge = outEdges.find(ed => {
+        const t = schema.nodes.find(n => n.id === ed.to);
+        return !!t && (t.kind === 'gain' || t.kind === 'filter') && !seen.has(t.id);
+      });
+      if (procEdge) {
+        const t = schema.nodes.find(n => n.id === procEdge.to)!;
+        seen.add(t.id);
+        processors.push(t);
+        cur = t.id;
+        continue;
       }
+      return { processors, reachesOut: outEdges.some(ed => audioOutNodes.some(o => o.id === ed.to)) };
     }
-    return null;
   };
   const gainLevelFor = (g: GraphNode): number => {
     const v = values[g.id];
     const num = typeof v === 'number' ? v : 0.8;
     return Math.min(1, Math.max(0, num));
   };
+  const filterFreqFor = (f: GraphNode): number => {
+    const v = values[f.id];
+    const num = typeof v === 'number' ? v : 800;
+    return Math.min(12000, Math.max(20, num));
+  };
+  // Lazily create (or reuse) the native node for a chain processor.
+  const ensureProcessor = (ctx: any, p: GraphNode): any => {
+    const refs = p.kind === 'gain' ? gainRefs : filterRefs;
+    let native = refs.current[p.id];
+    if (!native) {
+      if (p.kind === 'gain') {
+        native = ctx.createGain();
+        native.gain.value = gainLevelFor(p);
+      } else {
+        native = ctx.createBiquadFilter();
+        const t = String(p.params?.type ?? 'lowpass');
+        native.type = ['lowpass', 'highpass', 'bandpass'].includes(t) ? t : 'lowpass';
+        native.frequency.value = filterFreqFor(p);
+        native.Q.value = typeof p.params?.q === 'number' ? p.params.q : 1;
+      }
+      refs.current[p.id] = native;
+    }
+    return native;
+  };
+  // Connect a native source through the chain to the output destination.
+  const connectThroughChain = (ctx: any, srcNode: any, processors: GraphNode[]) => {
+    let head = srcNode;
+    processors.forEach(p => {
+      const native = ensureProcessor(ctx, p);
+      head.connect(native);
+      head = native;
+    });
+    head.connect(ctx.destination);
+  };
   const setOscSounding = (n: GraphNode, on: boolean) => {
-    const directOut = schema.edges.some(e => e.from === n.id && audioOutNodes.some(o => o.id === e.to));
-    const chainGain = gainInChain(n.id);
-    const shouldSound = on && (directOut || chainGain !== null);
+    const { processors, reachesOut } = audioChain(n.id);
+    const shouldSound = on && reachesOut;
     const existing = oscRefs.current[n.id];
     if (shouldSound && !existing) {
       try {
@@ -267,15 +315,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         const osc = ctx.createOscillator();
         osc.frequency.value = typeof n.params?.freq === 'number' ? n.params.freq : 440;
         osc.type = String(n.params?.wave ?? 'sine');
-        if (chainGain) {
-          const gn = ctx.createGain();
-          gn.gain.value = gainLevelFor(chainGain);
-          osc.connect(gn);
-          gn.connect(ctx.destination);
-          gainRefs.current[chainGain.id] = gn;
-        } else {
-          osc.connect(ctx.destination);
-        }
+        connectThroughChain(ctx, osc, processors);
         osc.start();
         oscRefs.current[n.id] = osc;
       } catch {
@@ -284,21 +324,23 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     } else if (!shouldSound && existing) {
       try { existing.stop(); } catch {}
       delete oscRefs.current[n.id];
-      // Drop the shared gain stage when no remaining osc uses it
-      if (chainGain && !Object.keys(oscRefs.current).some(id => gainInChain(id)?.id === chainGain.id)) {
-        try { gainRefs.current[chainGain.id]?.disconnect?.(); } catch {}
-        delete gainRefs.current[chainGain.id];
-      }
+      // Idle processor nodes are left connected; with no live source they
+      // pass silence, and reconnects are deduped by the audio graph.
     }
   };
 
-  // Live gain updates: write evaluated levels into active GainNodes.
+  // Live updates: write evaluated levels/cutoffs into active native nodes.
   // Side-effect only (no setState), safe to key on values.
   useEffect(() => {
     gainNodes.forEach(g => {
       const gn = gainRefs.current[g.id];
       if (!gn) return;
       try { gn.gain.value = gainLevelFor(g); } catch {}
+    });
+    filterNodes.forEach(f => {
+      const fn = filterRefs.current[f.id];
+      if (!fn) return;
+      try { fn.frequency.value = filterFreqFor(f); } catch {}
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [values, schema]);
@@ -313,15 +355,13 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     setSamplerState(prev => ({ ...prev, [n.id]: 1 }));
   };
 
-  // Play: decode the captured buffer and route it like an osc (direct to
-  // destination, or through a chained gain node). Requires a wire path to
-  // an audio-out, same rule as osc.
+  // Play: decode the captured buffer and route it like an osc (through the
+  // processor chain to an audio-out). Requires a chain reaching audio-out.
   const playSample = (n: GraphNode) => {
     const pcm = sampleBuffers.current[n.id];
     if (!pcm || pcm.length === 0) return;
-    const directOut = schema.edges.some(e => e.from === n.id && audioOutNodes.some(o => o.id === e.to));
-    const chainGain = gainInChain(n.id);
-    if (!directOut && !chainGain) return;
+    const { processors, reachesOut } = audioChain(n.id);
+    if (!reachesOut) return;
     try {
       if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
       const ctx = audioCtxRef.current;
@@ -330,18 +370,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         try {
           const src = ctx.createBufferSource();
           src.buffer = buf;
-          if (chainGain) {
-            let gn = gainRefs.current[chainGain.id];
-            if (!gn) {
-              gn = ctx.createGain();
-              gn.gain.value = gainLevelFor(chainGain);
-              gn.connect(ctx.destination);
-              gainRefs.current[chainGain.id] = gn;
-            }
-            src.connect(gn);
-          } else {
-            src.connect(ctx.destination);
-          }
+          connectThroughChain(ctx, src, processors);
           src.start();
         } catch {
           // playback unavailable
@@ -381,6 +410,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       oscRefs.current = {};
       Object.values(gainRefs.current).forEach((g: any) => { try { g.disconnect?.(); } catch {} });
       gainRefs.current = {};
+      Object.values(filterRefs.current).forEach((f: any) => { try { f.disconnect?.(); } catch {} });
+      filterRefs.current = {};
       if (audioCtxRef.current) {
         try { audioCtxRef.current.close?.(); } catch {}
         audioCtxRef.current = null;
@@ -556,6 +587,21 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     );
   };
 
+  // Filter: type + effective cutoff (evaluated value)
+  const renderFilter = (n: GraphNode) => {
+    const freq = typeof values[n.id] === 'number' ? (values[n.id] as number) : 0;
+    const inChain = schema.edges.some(e => e.to === n.id && e.toPort === 'in');
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <Text style={styles.audioLabel}>{n.label ?? 'Filter'}</Text>
+        <Text style={styles.oscState}>
+          {String(n.params?.type ?? 'lowpass')} · {freq.toFixed(0)}Hz
+          {inChain ? '' : ' · (not in an audio chain)'}
+        </Text>
+      </View>
+    );
+  };
+
   // Sampler: REC/PLAY card; also triggerable via wired pulses
   const renderSampler = (n: GraphNode) => {
     const st = samplerState[n.id] ?? 0;
@@ -599,6 +645,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     oscNodes.length === 0 &&
     audioOutNodes.length === 0 &&
     gainNodes.length === 0 &&
+    filterNodes.length === 0 &&
     samplerNodes.length === 0 &&
     outputs.length === 0;
 
@@ -625,6 +672,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {audioNodesForRender.map(renderAudio)}
           {oscNodes.map(renderOsc)}
           {gainNodes.map(renderGain)}
+          {filterNodes.map(renderFilter)}
           {samplerNodes.map(renderSampler)}
           {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
@@ -638,6 +686,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {audioNodesForRender.map(renderAudio)}
           {oscNodes.map(renderOsc)}
           {gainNodes.map(renderGain)}
+          {filterNodes.map(renderFilter)}
           {samplerNodes.map(renderSampler)}
           {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}

@@ -75,8 +75,11 @@ working sessions. Newest context at top of each section.
    `audiosession` (config; sampleRate/channels drive mic capture init).
    `sampler` added too (rec/play pulse inputs + card buttons; captures mic
    PCM in-memory, decodes via a synthesized WAV, routes like osc; `state`
-   output 0/1/2). "Hand Sampler" example graph bundles with the build
-   (Projects → "+ Example" → transfer to any device, no network).
+   output 0/1/2). `filter` (biquad lowpass/highpass/bandpass; wired `freq`
+   input wins, live-updated) generalizes the audio chain: source →
+   any-order gain/filter processors → audioout. "Hand Sampler" example
+   graph bundles with the build (Projects → "+ Example" → transfer to any
+   device, no network).
    REMAINING: route selection (needs a lib that exposes AVAudioSession
    route control); sample persistence (buffers are in-memory only);
    user-defined software integration into device family.
@@ -108,6 +111,28 @@ Verified against the live queue repo (ipc-task-queue issues #1–#6):
   growing agent context, no per-comment sessions).
 - **Chat tier is separate**: near-term = Copilot Chat in the GitHub
   mobile/web app; target = in-app chat surface (below).
+
+## TouchDesigner translation — evaluation + foundation (Dec 2025)
+
+- **`.toe`/`.tox` are binary/proprietary** — no direct file translation.
+  The bridge is TouchDesigner's own Python API: `tools/td_export.py`
+  runs inside TD and dumps a network (operators, params, connections) to
+  JSON; `src/schema/importTD.ts` maps that JSON to `ipc-graph@2`.
+- **Mapping scope (audio/CHOP first)**: audioDeviceIn→audioin,
+  oscillator→osc, filter→filter, audioDeviceOut→audioout,
+  constant→const, button→button. Unmapped ops become `tdunknown`
+  placeholder nodes (name + original type preserved) that flag red in the
+  app — nothing silently dropped, the flag list IS the work queue.
+- **Structural gaps to expect**: TD's TOP/SOP/DAT families have no
+  ipc-graph counterpart yet; CHOP channel semantics (multi-channel
+  series) don't map to our scalar/pulse wires; TD params can be
+  expressions/references (exported values only, logic lost). Expand the
+  KIND_MAP as real networks demand.
+- UNTESTED WALL: td_export.py has never run inside TouchDesigner (param
+  names are best-effort guesses); first real export will likely need
+  mapping tweaks. Importer itself is unit-tested (4 tests).
+- FUTURE: in-app import UI (paste/load TD JSON → new project); TOP/SOP
+  families as new node families.
 
 ## Deferred / future
 

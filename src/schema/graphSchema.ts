@@ -272,6 +272,24 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// AVAudioEngine gain stage between source and output',
   },
+  filter: {
+    kind: 'filter',
+    title: 'Filter',
+    family: 'transform',
+    inputs: [
+      { id: 'in', label: 'Audio In' },
+      { id: 'freq', label: 'Cutoff Hz (wired wins)' },
+    ],
+    outputs: [{ id: 'out', label: 'Out' }],
+    params: [
+      { id: 'type', type: 'string', label: 'Type (lowpass/highpass/bandpass)', default: 'lowpass' },
+      { id: 'freq', type: 'number', label: 'Cutoff (Hz)', default: 800 },
+      { id: 'q', type: 'number', label: 'Q (resonance)', default: 1 },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// AVAudioEngine biquad filter stage',
+  },
   audiosession: {
     kind: 'audiosession',
     title: 'Audio Session',
@@ -1047,6 +1065,15 @@ export function evaluateGraph(
         // (empty/recording/ready), `out` carries no numeric value.
         result = outPort === 'state' ? (runtime?.sampler?.[nodeId] ?? 0) : 0;
         break;
+      case 'filter': {
+        // Effective cutoff: a wired `freq` input wins; otherwise the param.
+        // The runtime writes this to the native BiquadFilterNode.
+        const wired = graph.edges.some(e => e.to === nodeId && e.toPort === 'freq');
+        const p = node.params?.freq;
+        const f = wired ? numOf(nodeId, 'freq', visiting) : (typeof p === 'number' ? p : 800);
+        result = Math.min(12000, Math.max(20, f));
+        break;
+      }
       default: {
         const def = defForGraph(graph, node.kind);
         if (def?.expression) {
