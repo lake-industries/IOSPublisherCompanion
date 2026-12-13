@@ -65,6 +65,14 @@ export interface NodeKindDef {
    */
   expression?: string;
   /**
+   * Subgraph-backed custom type: a saved graph condensed into a node.
+   * Inputs wire to internal `input` nodes (by port id), outputs read from
+   * internal `output` nodes (by port id). Evaluated by expanding the
+   * subgraph in-place (nodes prefixed `<instanceId>/`). Takes precedence
+   * over `expression` when both exist.
+   */
+  graph?: { nodes: GraphNode[]; edges: GraphEdge[] };
+  /**
    * Swift snippet used when exporting the graph to SwiftUI. Read-only for
    * built-in kinds; editable on custom types so "how this node compiles"
    * is visible and user-controlled.
@@ -424,6 +432,20 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
       { id: 'x', type: 'number', label: 'Screen X', default: 0 },
       { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
     ],
+  },
+  input: {
+    kind: 'input',
+    title: 'Input',
+    family: 'source',
+    inputs: [],
+    outputs: [{ id: 'out', label: 'Out' }],
+    params: [
+      // Which port of the enclosing subgraph-node this feeds
+      { id: 'port', type: 'string', label: 'Port id', default: '' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// subgraph boundary: receives the enclosing node input value',
   },
   config: {
     kind: 'config',
@@ -1060,6 +1082,11 @@ export function evaluateGraph(
         // Sink: value is whatever is wired in (not displayed)
         result = inputOf(nodeId, 'in', visiting);
         break;
+      case 'input':
+        // Subgraph boundary: standalone graphs have nothing wired, so 0;
+        // subgraph evaluation overwrites this via inputOverrides.
+        result = 0;
+        break;
       case 'sampler':
         // Audio buffer lives in the runtime; `state` reports 0/1/2
         // (empty/recording/ready), `out` carries no numeric value.
@@ -1076,7 +1103,34 @@ export function evaluateGraph(
       }
       default: {
         const def = defForGraph(graph, node.kind);
-        if (def?.expression) {
+        if (def?.graph) {
+          // Subgraph-backed custom type: rewrite boundary `input` nodes as
+          // consts holding the enclosing node's wired input values, then
+          // evaluate the internal graph as its own schema. The enclosing
+          // node's output for a port is the internal `output` node's value.
+          const innerNodes = def.graph.nodes.map(n => {
+            if (n.kind !== 'input') return n;
+            const v = inputOf(nodeId, String(n.params?.port ?? ''), visiting);
+            return { ...n, kind: 'const', params: { value: toNumber(v) } };
+          });
+          const inner: GraphSchema = {
+            format: 'ipc-graph@2',
+            nodes: innerNodes,
+            edges: def.graph.edges,
+            customTypes: graph.customTypes,
+          };
+          const sub = evaluateGraph(inner, runtime, budgetMs);
+          const outNode =
+            def.graph.nodes.find(n => n.kind === 'output' && String(n.params?.port ?? '') === outPort) ??
+            def.graph.nodes.find(n => n.kind === 'output');
+          if (!outNode) {
+            pushError(nodeId, `Subgraph "${def.title}" has no output node for port "${outPort}"`);
+            result = 0;
+          } else {
+            result = sub.values[outNode.id] ?? 0;
+          }
+          sub.issues.forEach(i => issues.push({ ...i, nodeId: i.nodeId ? `${nodeId}/${i.nodeId}` : nodeId }));
+        } else if (def?.expression) {
           const scope: Record<string, number> = {};
           def.inputs.forEach(p => {
             scope[p.id] = numOf(nodeId, p.id, visiting);

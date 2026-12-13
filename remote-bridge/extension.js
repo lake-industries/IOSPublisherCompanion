@@ -385,6 +385,44 @@ function activate(context) {
       });
       return;
     }
+    // --- Graph hosting: the bridge serves ipc-graph documents so the app
+    // can pull new/updated graphs without a rebuild ---
+    if (req.method === "GET" && req.url === "/graphs") {
+      try {
+        const dir = path.join(String(cfg().get("repoPath") || ""), "graphs");
+        fs.mkdirSync(dir, { recursive: true });
+        const graphs = fs.readdirSync(dir)
+          .filter(f => f.endsWith(".json"))
+          .map(f => {
+            try {
+              // Strip a UTF-8 BOM (PowerShell's Set-Content -Encoding utf8
+              // writes one) before parsing.
+              const g = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8").replace(/^﻿/, ""));
+              return { name: g.name || f.replace(/\.json$/, ""), file: f, nodes: (g.nodes || []).length };
+            } catch { return null; }
+          })
+          .filter(Boolean);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ graphs }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ graphs: [], error: String(err && err.message || err) }));
+      }
+      return;
+    }
+    if (req.method === "GET" && req.url.startsWith("/graphs/")) {
+      const file = decodeURIComponent(req.url.split("/")[2].split("?")[0]).replace(/[^a-zA-Z0-9_.-]/g, "");
+      try {
+        const p = path.join(String(cfg().get("repoPath") || ""), "graphs", file);
+        const content = fs.readFileSync(p, "utf8").replace(/^﻿/, "");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(content);
+      } catch {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "not found" }));
+      }
+      return;
+    }
     // --- Approvals (parked confirmation-required tool calls) ---
     if (req.method === "GET" && req.url === "/approvals") {
       res.writeHead(200, { "Content-Type": "application/json" });

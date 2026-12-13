@@ -179,6 +179,35 @@ export async function sendApprovalVerdict(
   }
 }
 
+// --- Graph hosting (transfer graphs to the device without a rebuild) ---
+
+export interface HostedGraphInfo {
+  name: string;
+  file: string;
+  nodes: number;
+}
+
+export async function listHostedGraphs(host: string): Promise<HostedGraphInfo[]> {
+  try {
+    const res = await fetch(`${base(host)}/graphs`, { method: 'GET' });
+    if (!res.ok) return [];
+    const json = await res.json().catch(() => ({ graphs: [] }));
+    return Array.isArray(json.graphs) ? json.graphs : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchHostedGraph(host: string, file: string): Promise<object | null> {
+  try {
+    const res = await fetch(`${base(host)}/graphs/${encodeURIComponent(file)}`, { method: 'GET' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 // --- GitHub-issues transport (no local network, no token on the phone) ---
 
 const ISSUE_REPO_KEY = '@ipc_issue_repo'; // "owner/repo" of the queue repo

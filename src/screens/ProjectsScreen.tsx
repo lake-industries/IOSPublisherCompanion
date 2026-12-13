@@ -11,9 +11,23 @@ import {
 import { useProjects } from '../context/ProjectContext';
 import { NavigationProps, IOSProject } from '../types';
 import { EXAMPLES } from '../examples/handSampler';
+import { getBridgeHost, listHostedGraphs, fetchHostedGraph, HostedGraphInfo } from '../services/bridge';
 
 const ProjectsScreen: React.FC<NavigationProps> = ({ navigation }) => {
   const { projects, deleteProject, loading, addProject } = useProjects();
+  const [hosted, setHosted] = React.useState<HostedGraphInfo[] | null>(null);
+
+  // Pull-hosted graphs from the bridge (no rebuild needed to get new graphs)
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const host = await getBridgeHost();
+      if (!host) { if (!cancelled) setHosted([]); return; }
+      const list = await listHostedGraphs(host);
+      if (!cancelled) setHosted(list);
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const handleAddExample = () => {
     EXAMPLES.forEach(ex => {
@@ -24,6 +38,23 @@ const ProjectsScreen: React.FC<NavigationProps> = ({ navigation }) => {
         version: '1.0',
         code: JSON.stringify(ex.graph, null, 2),
       });
+    });
+  };
+
+  const handlePull = async (file: string, name: string) => {
+    const host = await getBridgeHost();
+    if (!host) return;
+    const graph = await fetchHostedGraph(host, file);
+    if (!graph) {
+      Alert.alert('Pull failed', 'Could not fetch the graph from the bridge.');
+      return;
+    }
+    await addProject({
+      name,
+      bundleId: 'com.ipc.bridged',
+      teamId: '',
+      version: '1.0',
+      code: JSON.stringify(graph, null, 2),
     });
   };
 
@@ -107,6 +138,25 @@ const ProjectsScreen: React.FC<NavigationProps> = ({ navigation }) => {
           renderItem={renderProject}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.listContent}
+          ListHeaderComponent={
+            hosted && hosted.length > 0 ? (
+              () => (
+                <View style={styles.hostedSection}>
+                  <Text style={styles.hostedTitle}>On the bridge (tap to pull):</Text>
+                  {hosted.map(g => (
+                    <TouchableOpacity
+                      key={g.file}
+                      style={styles.hostedRow}
+                      onPress={() => handlePull(g.file, g.name)}
+                    >
+                      <Text style={styles.hostedName}>{g.name}</Text>
+                      <Text style={styles.hostedMeta}>{g.nodes} nodes · pull</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )
+            ) : undefined
+          }
         />
       )}
     </View>
@@ -228,6 +278,28 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 16,
   },
+  hostedSection: {
+    marginBottom: 16,
+  },
+  hostedTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#666',
+    marginBottom: 6,
+  },
+  hostedRow: {
+    backgroundColor: '#eef4ff',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 6,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#c7d9f5',
+  },
+  hostedName: { fontSize: 15, fontWeight: '600', color: '#000' },
+  hostedMeta: { fontSize: 12, color: '#007AFF' },
 });
 
 export default ProjectsScreen;
