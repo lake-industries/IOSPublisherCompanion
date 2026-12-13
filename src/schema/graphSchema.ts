@@ -256,6 +256,34 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// plays the wired audio signal to the output route',
   },
+  gain: {
+    kind: 'gain',
+    title: 'Gain',
+    family: 'transform',
+    inputs: [
+      { id: 'in', label: 'Audio In' },
+      { id: 'level', label: 'Level 0-1 (wired wins)' },
+    ],
+    outputs: [{ id: 'out', label: 'Out' }],
+    params: [
+      { id: 'gain', type: 'number', label: 'Gain (0-1)', default: 0.8 },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// AVAudioEngine gain stage between source and output',
+  },
+  audiosession: {
+    kind: 'audiosession',
+    title: 'Audio Session',
+    family: 'config',
+    inputs: [],
+    hasOutput: false,
+    params: [
+      { id: 'sampleRate', type: 'number', label: 'Sample rate', default: 44100 },
+      { id: 'channels', type: 'number', label: 'Channels', default: 1 },
+    ],
+    swift: '// AVAudioSession configuration (route/rate)',
+  },
   label: {
     kind: 'label',
     title: 'Label',
@@ -959,8 +987,19 @@ export function evaluateGraph(
         result = inputOf(nodeId, 'series', visiting);
         break;
       case 'config':
-        // App-level settings node; contributes no value.
+      case 'audiosession':
+        // App/session-level settings nodes; contribute no value.
         break;
+      case 'gain': {
+        // Effective level: a wired `level` input wins; otherwise the param.
+        // The audio chain itself is routed by the runtime; this value is
+        // what the runtime writes to the native GainNode.
+        const wired = graph.edges.some(e => e.to === nodeId && e.toPort === 'level');
+        const p = node.params?.gain;
+        const g = wired ? numOf(nodeId, 'level', visiting) : (typeof p === 'number' ? p : 0.8);
+        result = Math.min(1, Math.max(0, g));
+        break;
+      }
       case 'pin':
         // Config pin; assigns to its attached node, contributes no value.
         break;

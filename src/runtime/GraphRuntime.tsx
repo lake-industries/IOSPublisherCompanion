@@ -43,6 +43,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const audioActive = useRef(false);
   const audioCtxRef = useRef<any>(null);
   const oscRefs = useRef<Record<string, any>>({});
+  // gain node id -> native GainNode (live-updated from evaluated values)
+  const gainRefs = useRef<Record<string, any>>({});
   // Log sink traces: nodeId -> recent entries (capped)
   const [logs, setLogs] = useState<Record<string, { value: unknown; at: number }[]>>({});
 
@@ -132,10 +134,20 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const audioNodes = schema.nodes.filter(n => n.kind === 'audioin');
   const audioOutNodes = schema.nodes.filter(n => n.kind === 'audioout');
   const oscNodes = schema.nodes.filter(n => n.kind === 'osc');
+  const gainNodes = schema.nodes.filter(n => n.kind === 'gain');
+  // Audio Session node configures capture (rate/channels); absent = defaults.
+  const audioSessionNode = schema.nodes.find(n => n.kind === 'audiosession');
   useEffect(() => {
     if (audioNodes.length === 0 || audioActive.current) return;
     audioActive.current = true;
-    AudioRecord.init({ sampleRate: 44100, channels: 1, bitsPerSample: 16, wavFile: 'ipc-audio.wav' });
+    const sr = audioSessionNode?.params?.sampleRate;
+    const ch = audioSessionNode?.params?.channels;
+    AudioRecord.init({
+      sampleRate: typeof sr === 'number' && sr > 0 ? sr : 44100,
+      channels: typeof ch === 'number' && ch > 0 ? ch : 1,
+      bitsPerSample: 16,
+      wavFile: 'ipc-audio.wav',
+    });
     AudioRecord.on('data', (data: string) => {
       // data is base64 PCM16; compute a simple peak amplitude
       try {
@@ -168,10 +180,27 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
 
   // Osc tone: driven imperatively by the tap toggle, not by an effect, so
   // there is no update loop. An osc sounds while it's On AND wired to an
-  // Audio Out node.
+  // Audio Out node, either directly or through a Gain node.
+  // Returns the gain node between this osc and an audio-out, if any.
+  const gainInChain = (oscId: string): GraphNode | null => {
+    for (const e of schema.edges) {
+      if (e.from !== oscId) continue;
+      const g = gainNodes.find(gn => gn.id === e.to);
+      if (g && schema.edges.some(e2 => e2.from === g.id && audioOutNodes.some(o => o.id === e2.to))) {
+        return g;
+      }
+    }
+    return null;
+  };
+  const gainLevelFor = (g: GraphNode): number => {
+    const v = values[g.id];
+    const num = typeof v === 'number' ? v : 0.8;
+    return Math.min(1, Math.max(0, num));
+  };
   const setOscSounding = (n: GraphNode, on: boolean) => {
-    const wiredOut = schema.edges.some(e => e.from === n.id && audioOutNodes.some(o => o.id === e.to));
-    const shouldSound = on && wiredOut;
+    const directOut = schema.edges.some(e => e.from === n.id && audioOutNodes.some(o => o.id === e.to));
+    const chainGain = gainInChain(n.id);
+    const shouldSound = on && (directOut || chainGain !== null);
     const existing = oscRefs.current[n.id];
     if (shouldSound && !existing) {
       try {
@@ -180,7 +209,15 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         const osc = ctx.createOscillator();
         osc.frequency.value = typeof n.params?.freq === 'number' ? n.params.freq : 440;
         osc.type = String(n.params?.wave ?? 'sine');
-        osc.connect(ctx.destination);
+        if (chainGain) {
+          const gn = ctx.createGain();
+          gn.gain.value = gainLevelFor(chainGain);
+          osc.connect(gn);
+          gn.connect(ctx.destination);
+          gainRefs.current[chainGain.id] = gn;
+        } else {
+          osc.connect(ctx.destination);
+        }
         osc.start();
         oscRefs.current[n.id] = osc;
       } catch {
@@ -189,14 +226,32 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     } else if (!shouldSound && existing) {
       try { existing.stop(); } catch {}
       delete oscRefs.current[n.id];
+      // Drop the shared gain stage when no remaining osc uses it
+      if (chainGain && !Object.keys(oscRefs.current).some(id => gainInChain(id)?.id === chainGain.id)) {
+        try { gainRefs.current[chainGain.id]?.disconnect?.(); } catch {}
+        delete gainRefs.current[chainGain.id];
+      }
     }
   };
+
+  // Live gain updates: write evaluated levels into active GainNodes.
+  // Side-effect only (no setState), safe to key on values.
+  useEffect(() => {
+    gainNodes.forEach(g => {
+      const gn = gainRefs.current[g.id];
+      if (!gn) return;
+      try { gn.gain.value = gainLevelFor(g); } catch {}
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values, schema]);
 
   // Stop all oscillators when the runtime unmounts
   useEffect(() => {
     return () => {
       Object.values(oscRefs.current).forEach((o: any) => { try { o.stop(); } catch {} });
       oscRefs.current = {};
+      Object.values(gainRefs.current).forEach((g: any) => { try { g.disconnect?.(); } catch {} });
+      gainRefs.current = {};
       if (audioCtxRef.current) {
         try { audioCtxRef.current.close?.(); } catch {}
         audioCtxRef.current = null;
@@ -355,6 +410,23 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     );
   };
 
+  // Gain: a level bar showing the effective gain (evaluated value)
+  const renderGain = (n: GraphNode) => {
+    const level = typeof values[n.id] === 'number' ? (values[n.id] as number) : 0;
+    const inChain = schema.edges.some(e => e.to === n.id && e.toPort === 'in');
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <Text style={styles.audioLabel}>{n.label ?? 'Gain'}</Text>
+        <View style={styles.audioMeterTrack}>
+          <View style={[styles.audioMeterFill, { width: `${Math.round(level * 100)}%` }]} />
+        </View>
+        <Text style={styles.audioLevel}>
+          {(level * 100).toFixed(0)}%{inChain ? '' : ' · (not in an audio chain)'}
+        </Text>
+      </View>
+    );
+  };
+
   const renderOutputCard = (o: GraphNode) => (
     <View key={o.id} style={[styles.outputCard, positioned(o)]}>
       <Text style={styles.outputLabel}>{o.label ?? 'Output'}</Text>
@@ -370,6 +442,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     audioNodesForRender.length === 0 &&
     oscNodes.length === 0 &&
     audioOutNodes.length === 0 &&
+    gainNodes.length === 0 &&
     outputs.length === 0;
 
   return (
@@ -394,6 +467,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {listNodes.map(renderList)}
           {audioNodesForRender.map(renderAudio)}
           {oscNodes.map(renderOsc)}
+          {gainNodes.map(renderGain)}
           {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
         </View>
@@ -405,6 +479,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {listNodes.map(renderList)}
           {audioNodesForRender.map(renderAudio)}
           {oscNodes.map(renderOsc)}
+          {gainNodes.map(renderGain)}
           {audioOutNodes.map(renderAudioOut)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
