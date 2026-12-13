@@ -144,12 +144,31 @@ surface over the local bridge, when reachable.
   repo ({id, tool, args, requestedAt, expiresAt}); the phone polls and
   renders Allow/Deny with the full action detail (which file, what
   command); the verdict posts back and the bridge resumes or denies the
-  call. Precedent: Copilot agent mode / MCP elicitation / Claude Code
-  permission mode — agent surfaces a structured request, remote UI
-  collects the human's decision. Tapering rules: blanket allow/deny per
-  call first (per-tool standing rules later), approvals expire (~10 min)
-  as denied so walk-aways never hang the loop, and the phone must show
-  exactly what it's approving (no blind rubber stamp).
+  call. Tapering rules: blanket allow/deny per call first (per-tool
+  standing rules later), approvals expire (~10 min) as denied so
+  walk-aways never hang the loop, and the phone must show exactly what
+  it's approving (no blind rubber stamp).
+- **Precedent & interop (researched Dec 2025)**:
+  - Precedent is real: Copilot agent mode, MCP elicitation, and Claude
+    Code permission modes all follow agent-emits-structured-request /
+    remote-UI-collects-decision / execution-resumes. None of them have a
+    *phone-shaped* approval surface that works when the user is away from
+    the desk with the machine asleep; ours fills that gap rather than
+    replacing them.
+  - Interop is layered, not conflicting: ours lives at the LM-tool-call
+    layer (vscode.lm.invokeTool with a confirmation token). MCP
+    elicitation happens inside MCP servers, Claude Code perms inside its
+    CLI — our gate doesn't see those; they gate themselves. If the user
+    already runs those, both coexist: desktop approvals stay desktop,
+    bridge-origin tool calls get the phone gate.
+  - **Kimi (and other models): yes, via the Language Model Chat Provider
+    API.** Extensions register a `languageModelChatProviders` vendor and
+    models appear in the Copilot Chat model picker BYOK-style; Kimi
+    providers exist on the Marketplace (Kimi K2.x/K3 via Moonshot API
+    key). The bridge currently selects `vendor: "copilot"` models;
+    adding `remoteBridge.modelVendor` (default "copilot") would let
+    conversations run on Kimi or any registered provider with no other
+    changes. Model-agnostic by construction.
 - **Out of scope for v2** (roadmap, not now): edit-task UX from the
   thread, multi-device presence.
 

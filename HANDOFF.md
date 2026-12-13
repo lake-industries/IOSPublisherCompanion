@@ -44,7 +44,11 @@ developed cross-machine with the goal of phone-driven development.
 - **Remote bridge**: `remote-bridge/` is a plain-JS VS Code extension (no
   build). Installed by copying into `~/.vscode/extensions/remote-task-bridge/`.
   Task sources: local HTTP (same Wi-Fi), git queue repo, GitHub issues.
-  Needs `gh` CLI logged in on the Mac for the issues path.
+  Needs `gh` CLI logged in on the Mac for the issues path. Chat turns use
+  `vscode.lm` with vendor "copilot"; the LM Chat Provider API means other
+  models (Kimi etc., BYOK) can register as vendors — model vendor is a
+  future setting, not a redesign. RELOAD the VS Code window after pulling
+  extension changes; the activation toast + /ping report the version.
 - **No secrets in the repo or chat.** PATs live only in the Mac's git/gh
   credential store or the app's on-device AsyncStorage.
 - **iOS audio session conflict (fixed Dec 2025)**: react-native-audio-record's
