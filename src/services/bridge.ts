@@ -72,6 +72,70 @@ export async function consumeResults(host: string, ids: string[]): Promise<void>
   }).catch(() => {});
 }
 
+// --- Conversations (persistent chat over the bridge) ---
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  messages: number;
+  lastAt: string | null;
+}
+
+export interface ConversationMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  at: string;
+  model?: string;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  messages: ConversationMessage[];
+}
+
+export async function listConversations(host: string): Promise<ConversationSummary[]> {
+  try {
+    const res = await fetch(`${base(host)}/conversations`, { method: 'GET' });
+    if (!res.ok) return [];
+    const json = await res.json().catch(() => ({ conversations: [] }));
+    return Array.isArray(json.conversations) ? json.conversations : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchConversation(host: string, id: string): Promise<Conversation | null> {
+  try {
+    const res = await fetch(`${base(host)}/conversations/${encodeURIComponent(id)}`, { method: 'GET' });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return json && json.ok ? json.conversation : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Append a message and run the assistant turn (bridge-side). Returns the
+ * updated conversation; throws with detail on failure. */
+export async function postConversationMessage(
+  host: string,
+  id: string,
+  text: string,
+  title?: string
+): Promise<Conversation> {
+  const res = await fetch(`${base(host)}/conversations/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, ...(title ? { title } : {}) }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error || `bridge ${res.status}`);
+  }
+  return json.conversation;
+}
+
 // --- GitHub-issues transport (no local network, no token on the phone) ---
 
 const ISSUE_REPO_KEY = '@ipc_issue_repo'; // "owner/repo" of the queue repo

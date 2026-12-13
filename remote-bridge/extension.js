@@ -23,9 +23,81 @@ const { execFile } = require("child_process");
 
 const PENDING = path.join("tasks", "pending");
 const DONE = path.join("tasks", "done");
+const CONVERSATIONS = "conversations";
 
 let timer = null;
 let server = null;
+
+/** Repo-backed conversation store. Layout: <repoPath>/conversations/<id>.json
+ *  { id, title, messages: [{ role, text, at }] }. Role: "user" | "assistant".
+ *  Append-only per message, so app/bridge never conflict on writes. */
+function convPath(cfg, id) {
+  return path.join(String(cfg().get("repoPath") || ""), CONVERSATIONS, `${String(id).replace(/[^a-zA-Z0-9_-]/g, "")}.json`);
+}
+
+function readConv(cfg, id) {
+  try {
+    return JSON.parse(fs.readFileSync(convPath(cfg, id), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeConv(cfg, conv) {
+  const dir = path.join(String(cfg().get("repoPath") || ""), CONVERSATIONS);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(convPath(cfg, conv.id), JSON.stringify(conv, null, 2));
+}
+
+function listConvs(cfg) {
+  try {
+    const dir = path.join(String(cfg().get("repoPath") || ""), CONVERSATIONS);
+    return fs.readdirSync(dir)
+      .filter(f => f.endsWith(".json"))
+      .map(f => {
+        try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); }
+        catch { return null; }
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** Chat with per-conversation history so follow-ups keep context. */
+async function chatWithHistory(messages) {
+  const models = await vscode.lm.selectChatModels({ vendor: "copilot" });
+  if (!models.length) throw new Error("no chat models available");
+  const model = models[0];
+  const lmMessages = messages.map(m =>
+    m.role === "assistant"
+      ? vscode.LanguageModelChatMessage.Assistant(m.text)
+      : vscode.LanguageModelChatMessage.User(m.text)
+  );
+  const cts = new vscode.CancellationTokenSource();
+  const response = await model.sendRequest(lmMessages, {}, cts.token);
+  let text = "";
+  for await (const chunk of response.text) text += chunk;
+  return { text, model: model.name || model.id };
+}
+
+/** Append a user message to a conversation and run the assistant turn. */
+async function conversationTurn(cfg, id, text, title) {
+  let conv = readConv(cfg, id);
+  if (!conv) {
+    conv = { id, title: title || text.slice(0, 60), messages: [] };
+  }
+  conv.messages.push({ role: "user", text: String(text), at: new Date().toISOString() });
+  writeConv(cfg, conv);
+  try {
+    const out = await chatWithHistory(conv.messages);
+    conv.messages.push({ role: "assistant", text: out.text, model: out.model, at: new Date().toISOString() });
+  } catch (err) {
+    conv.messages.push({ role: "assistant", text: `[bridge error] ${String(err && err.message || err)}`, at: new Date().toISOString() });
+  }
+  writeConv(cfg, conv);
+  return conv;
+}
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
@@ -92,6 +164,43 @@ function activate(context) {
           res.end(JSON.stringify({ ok: true }));
         } catch (err) {
           res.writeHead(400); res.end(JSON.stringify({ ok: false }));
+        }
+      });
+      return;
+    }
+    // --- Conversations (persistent chat) ---
+    if (req.method === "GET" && req.url === "/conversations") {
+      const out = listConvs(cfg()).map(c => ({
+        id: c.id,
+        title: c.title,
+        messages: c.messages.length,
+        lastAt: c.messages.length ? c.messages[c.messages.length - 1].at : null,
+      }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ conversations: out }));
+      return;
+    }
+    if (req.method === "GET" && req.url.startsWith("/conversations/")) {
+      const id = decodeURIComponent(req.url.split("/")[2].split("?")[0]);
+      const conv = readConv(cfg, id);
+      res.writeHead(conv ? 200 : 404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(conv ? { ok: true, conversation: conv } : { ok: false, error: "not found" }));
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/conversations/")) {
+      const id = decodeURIComponent(req.url.split("/")[2].split("?")[0]);
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", async () => {
+        try {
+          const { text, title } = JSON.parse(body || "{}");
+          if (!text) throw new Error("message needs text");
+          const conv = await conversationTurn(cfg, id, text, title);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, conversation: conv }));
+        } catch (err) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: String(err && err.message || err) }));
         }
       });
       return;

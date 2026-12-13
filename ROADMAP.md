@@ -89,10 +89,38 @@ working sessions. Newest context at top of each section.
    against its .d.ts), so the failure is runtime-side — silent catches
    in the playback path now surface as status-bar errors; next device
    test should name the failing call.
+   UPDATE: filter passes audio after the diagnostics build (cutoff
+   audibility hard to judge because sample buffers are in-memory and die
+   when the runtime unmounts — editing the graph and returning to the
+   simulator wipes them. Buffer persistence is the real fix; priority
+   raised).
 5. **Buttery perf pass** — reanimated, but ONLY the canvas transform reads
    shared values; JS gesture logic untouched; no worklet→JS callbacks, no
    cross-thread gesture relations. Isolated, single-purpose, revertible.
    Do not fold in unrelated gesture changes.
+
+## Remote loop v2 — bridge-native chat (next up, Dec 2025)
+
+The GitHub-issues transport works but is clunky (Safari trip per task,
+PR ceremony for chat). Target: the Remote tab as a persistent chat
+surface over the local bridge, when reachable.
+
+- **Bridge additions**: host-owned `conversations` (id, participants,
+  messages[], timestamps) in the queue repo; HTTP endpoints GET
+  /conversations, POST /conversations/:id/message, GET
+  /conversations/:id (new messages since a cursor), plus a /chat route
+  backed by vscode.lm with per-conversation message history so follow-ups
+  keep context (today every chat task is stateless). Keep the issue
+  transport as the off-LAN fallback (it feeds the same conversations).
+- **App side**: Remote tab becomes conversation list + thread view +
+  compose box; polls the active thread (3-5s); falls back to the issues
+  UI when the bridge is unreachable. Phone never holds a token.
+- **Unified history (the agreed endgame)**: app owns the conversation
+  log, renders from it; the bridge log is a sync source, not the primary
+  store. Local-first so history survives bridge downtime; conflict-free
+  append-only messages make the sync trivial.
+- **Out of scope for v2** (roadmap, not now): approval gates on agent
+  actions, edit-task UX from the thread, multi-device presence.
 
 ## Remote loop — empirical findings (Dec 2025)
 
