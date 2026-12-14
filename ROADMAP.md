@@ -372,6 +372,16 @@ as future audio in/out nodes:
   checks = invisible). Instances are never created collapsed (ports need
   the expanded body). The collapsed-node-as-subgraph-view (zoom into a
   condensed node to edit its internals) is the remaining follow-up.
+  DEVICE-TESTED (Dec 2025): condense works and instances evaluate, but
+  two rough edges observed on device: (1) "unsupported node kind treated
+  as 0" still flags subgraph instances somewhere — evaluator recursion
+  passes customTypes, so the stray flag likely fires at load time before
+  customTypes land, or in a consumer that only checks the global
+  registry; find the stray caller. (2) Boundary ports exist only for
+  wires that crossed the selection AT condense time — an unwired group
+  condensed first produces a port-less instance that can't be reworked
+  (no add-port-to-type path yet). Type Editor needs an "add boundary
+  port" affordance for graph-backed types.
 - **Looper node** (queued): record/retrigger state-node sequences;
   keystroke/interaction recording to replay current or near-future
   state. Pairs with user-defined-gestures-as-event-sequences idea.
