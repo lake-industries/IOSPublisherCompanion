@@ -367,9 +367,20 @@ as future audio in/out nodes:
   isolation tested). Condense-in-editor UX is also DONE: lasso-select →
   "Make Type" synthesizes boundary ports from crossing wires, registers
   the type in customTypes (appears in toolbar), and replaces the
-  selection with one instance, external wires reattached. The
-  collapsed-node-as-subgraph-view (zoom into a condensed node to edit
-  its internals) is the remaining follow-up.
+  selection with one instance, external wires reattached. Simulator now
+  renders custom/subgraph instances as value cards (was: hardcoded kind
+  checks = invisible). Instances are never created collapsed (ports need
+  the expanded body). The collapsed-node-as-subgraph-view (zoom into a
+  condensed node to edit its internals) is the remaining follow-up.
+- **Looper node** (queued): record/retrigger state-node sequences;
+  keystroke/interaction recording to replay current or near-future
+  state. Pairs with user-defined-gestures-as-event-sequences idea.
+- **Phone-as-hotspot bridging**: phone hotspot puts both devices on the
+  phone's own network — no router isolation possible; likely fix for
+  the local-bridge connect failure. Try before Tailscale.
+- **Manual graph import** (interim transfer): Files/email/iCloud/GitHub
+  paste — a "paste/import JSON" path in Projects. Not urgent; bridge
+  pull exists.
 - **Graph transfer without rebuild** — DONE (initial): bridge serves
   `<queue repo>/graphs/*.json` (GET /graphs, GET /graphs/<file>);
   Projects screen lists + pulls them as projects when a bridge host is

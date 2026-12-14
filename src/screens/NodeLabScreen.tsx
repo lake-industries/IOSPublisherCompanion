@@ -1492,7 +1492,7 @@ const GraphEditor: React.FC<GraphEditorProps> = ({ code, onCommit, onEditType })
       const instanceId = uuid().slice(0, 8);
       const instance = {
         id: instanceId, kind: kindId, x: cx, y: cy,
-        params: {}, label: typeDef.title,
+        params: {}, label: typeDef.title, collapsed: false,
       };
 
       const crossingIds = new Set([...crossingIn, ...crossingOut].map(e => e.id));

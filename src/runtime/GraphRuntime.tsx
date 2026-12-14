@@ -446,6 +446,14 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const logNodes = schema.nodes.filter(n => n.kind === 'log');
   const listNodes = schema.nodes.filter(n => n.kind === 'list');
   const outputs = schema.nodes.filter(n => n.kind === 'output');
+  // Custom/subgraph instances: not any of the hardcoded kinds above.
+  // They render as a value card showing their first output (evaluated).
+  const customNodes = schema.nodes.filter(n => {
+    const builtin = ['tap', 'button', 'textinput', 'audioin', 'osc', 'audioout', 'label', 'log', 'list', 'output',
+      'const', 'add', 'subtract', 'multiply', 'divide', 'counter', 'store', 'compare', 'gate', 'and', 'or',
+      'not', 'select', 'accumulate', 'config', 'audiosession', 'pin', 'gain', 'filter', 'sampler', 'input'];
+    return !builtin.includes(n.kind);
+  });
 
   const positioned = (n: GraphNode) =>
     layout === 'canvas'
@@ -655,6 +663,14 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     </View>
   );
 
+  // Custom/subgraph instance card: label + first output value
+  const renderCustom = (n: GraphNode) => (
+    <View key={n.id} style={[styles.outputCard, positioned(n)]}>
+      <Text style={styles.outputLabel}>{n.label ?? n.kind}</Text>
+      <Text style={styles.outputValue}>{String(toNumber(values[n.id] ?? 0))}</Text>
+    </View>
+  );
+
   const isEmpty =
     controls.length === 0 &&
     labels.length === 0 &&
@@ -666,6 +682,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     gainNodes.length === 0 &&
     filterNodes.length === 0 &&
     samplerNodes.length === 0 &&
+    customNodes.length === 0 &&
     outputs.length === 0;
 
   return (
@@ -694,6 +711,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {filterNodes.map(renderFilter)}
           {samplerNodes.map(renderSampler)}
           {audioOutNodes.map(renderAudioOut)}
+          {customNodes.map(renderCustom)}
           {outputs.map(renderOutputCard)}
         </View>
       ) : (
@@ -708,6 +726,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {filterNodes.map(renderFilter)}
           {samplerNodes.map(renderSampler)}
           {audioOutNodes.map(renderAudioOut)}
+          {customNodes.map(renderCustom)}
           {outputs.map(renderOutputCard)}
         </ScrollView>
       )}
