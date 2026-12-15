@@ -54,6 +54,15 @@ working sessions. Newest context at top of each section.
   memoized, evaluation memoized, per-frame paths kept allocation-light.
 - **One consistent default gesture language**; user-selectable alternates
   later as a global preference, never per-graph.
+- **Unilateral engine, native edges** (settled Dec 2025): the graph
+  interpreter, schemas, bridge, and UI stay portable React Native so the
+  project is developed from any device. Platform pressure points (audio
+  session, possibly a gesture island) may grow *isolated native modules*
+  — adapters at the edge, never a rewrite of the core. A full native
+  rewrite is explicitly rejected: high risk, no proportional gain, and
+  it would strand the phone-driven dev loop. TestFlight/App Review risk
+  is low under this model: graphs are interpreted *data* (fine under
+  2.5.2), not downloaded executable code.
 
 ---
 
