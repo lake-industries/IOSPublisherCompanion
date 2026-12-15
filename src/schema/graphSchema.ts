@@ -329,6 +329,57 @@ export const NODE_REGISTRY: Record<string, NodeKindDef> = {
     ],
     swift: '// records mic to a buffer on rec pulse; plays on play pulse',
   },
+  samplepad: {
+    kind: 'samplepad',
+    title: 'Sample Pad',
+    family: 'source',
+    inputs: [
+      { id: 'trigger', label: 'Trigger (pulse)', signal: 'pulse' },
+      { id: 'rec', label: 'Record (pulse)', signal: 'pulse' },
+    ],
+    outputs: [
+      { id: 'out', label: 'Audio Out' },
+      { id: 'state', label: 'State (0 empty, 1 rec, 2 ready)' },
+    ],
+    params: [
+      { id: 'maxSec', type: 'number', label: 'Max seconds', default: 2 },
+      { id: 'color', type: 'string', label: 'Pad color (hex)', default: '#5856D6' },
+      { id: 'label', type: 'string', label: 'Pad label', default: 'Pad' },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// sample pad: tap fires one-shot playback (polyphonic)',
+  },
+  envelope: {
+    kind: 'envelope',
+    title: 'Envelope',
+    family: 'transform',
+    inputs: [{ id: 'in', label: 'Audio In' }],
+    outputs: [{ id: 'out', label: 'Out' }],
+    params: [
+      { id: 'attack', type: 'number', label: 'Attack (sec)', default: 0.01 },
+      { id: 'release', type: 'number', label: 'Release (sec)', default: 0.15 },
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// attack/release gain shaping around a source',
+  },
+  motion: {
+    kind: 'motion',
+    title: 'Motion',
+    family: 'source',
+    inputs: [],
+    outputs: [
+      { id: 'x', label: 'Tilt X' },
+      { id: 'y', label: 'Tilt Y' },
+      { id: 'z', label: 'Tilt Z' },
+    ],
+    params: [
+      { id: 'x', type: 'number', label: 'Screen X', default: 0 },
+      { id: 'y', type: 'number', label: 'Screen Y', default: 0 },
+    ],
+    swift: '// CoreMotion accelerometer; emits tilt as -1..1 per axis',
+  },
   label: {
     kind: 'label',
     title: 'Label',
@@ -806,6 +857,8 @@ export interface GraphRuntimeState {
   audio?: Record<string, number[]>;
   /** sampler node id -> 0 empty, 1 recording, 2 ready */
   sampler?: Record<string, number>;
+  /** motion node id -> per-axis tilt (-1..1) keyed by port id */
+  motion?: Record<string, Record<string, number>>;
 }
 
 /**
@@ -1088,9 +1141,20 @@ export function evaluateGraph(
         result = 0;
         break;
       case 'sampler':
+      case 'samplepad':
         // Audio buffer lives in the runtime; `state` reports 0/1/2
         // (empty/recording/ready), `out` carries no numeric value.
         result = outPort === 'state' ? (runtime?.sampler?.[nodeId] ?? 0) : 0;
+        break;
+      case 'envelope':
+        // Pass-through value-wise; the runtime applies attack/release to
+        // the audio chain. Output value is the (unshaped) input for
+        // downstream numeric reads.
+        result = inputOf(nodeId, 'in', visiting);
+        break;
+      case 'motion':
+        // Tilt axes come from the runtime's sensor feed (-1..1).
+        result = runtime?.motion?.[nodeId]?.[outPort] ?? 0;
         break;
       case 'filter': {
         // Effective cutoff: a wired `freq` input wins; otherwise the param.

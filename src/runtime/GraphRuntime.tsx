@@ -72,6 +72,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const gainRefs = useRef<Record<string, any>>({});
   // filter node id -> native BiquadFilterNode (live-updated)
   const filterRefs = useRef<Record<string, any>>({});
+  // envelope node id -> native GainNode used as the shaping stage
+  const envRefs = useRef<Record<string, any>>({});
   // sampler node id -> 0 empty, 1 recording, 2 ready (state so cards + evaluator see it)
   const [samplerState, setSamplerState] = useState<Record<string, number>>({});
   // audio pipeline failures, surfaced in the status bar (was silent try/catch)
@@ -176,6 +178,9 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const gainNodes = schema.nodes.filter(n => n.kind === 'gain');
   const filterNodes = schema.nodes.filter(n => n.kind === 'filter');
   const samplerNodes = schema.nodes.filter(n => n.kind === 'sampler');
+  const samplePadNodes = schema.nodes.filter(n => n.kind === 'samplepad');
+  const envelopeNodes = schema.nodes.filter(n => n.kind === 'envelope');
+  const motionNodes = schema.nodes.filter(n => n.kind === 'motion');
   // Audio Session node configures capture (rate/channels); absent = defaults.
   const audioSessionNode = schema.nodes.find(n => n.kind === 'audiosession');
   useEffect(() => {
@@ -259,10 +264,10 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   // Osc tone: driven imperatively by the tap toggle, not by an effect, so
   // there is no update loop. An osc sounds while it's On AND wired to an
   // Audio Out node, either directly or through a Gain node.
-  // Walk the processor chain (gain/filter nodes) from a source toward an
-  // audio-out. Returns ordered processors and whether the chain reaches an
-  // audio-out (a direct source→audioout wire = empty chain, reachesOut).
-  const audioChain = (nodeId: string): { processors: GraphNode[]; reachesOut: boolean } => {
+  // Walk the processor chain (gain/filter/envelope nodes) from a source
+  // toward an audio-out. Returns ordered processors and whether the chain
+  // reaches an audio-out (a direct source→audioout wire = empty chain).
+  const audioChain = (nodeId: string): { processors: GraphNode[]; reachesOut: boolean; outId: string | null } => {
     const processors: GraphNode[] = [];
     const seen = new Set<string>([nodeId]);
     let cur = nodeId;
@@ -270,7 +275,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       const outEdges = schema.edges.filter(ed => ed.from === cur);
       const procEdge = outEdges.find(ed => {
         const t = schema.nodes.find(n => n.id === ed.to);
-        return !!t && (t.kind === 'gain' || t.kind === 'filter') && !seen.has(t.id);
+        return !!t && (t.kind === 'gain' || t.kind === 'filter' || t.kind === 'envelope') && !seen.has(t.id);
       });
       if (procEdge) {
         const t = schema.nodes.find(n => n.id === procEdge.to)!;
@@ -279,7 +284,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         cur = t.id;
         continue;
       }
-      return { processors, reachesOut: outEdges.some(ed => audioOutNodes.some(o => o.id === ed.to)) };
+      const outEdge = outEdges.find(ed => audioOutNodes.some(o => o.id === ed.to));
+      return { processors, reachesOut: !!outEdge, outId: outEdge?.to ?? null };
     }
   };
   const gainLevelFor = (g: GraphNode): number => {
@@ -294,36 +300,75 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   };
   // Lazily create (or reuse) the native node for a chain processor.
   const ensureProcessor = (ctx: any, p: GraphNode): any => {
-    const refs = p.kind === 'gain' ? gainRefs : filterRefs;
+    const refs = p.kind === 'gain' ? gainRefs : p.kind === 'filter' ? filterRefs : envRefs;
     let native = refs.current[p.id];
     if (!native) {
       if (p.kind === 'gain') {
         native = ctx.createGain();
         native.gain.value = gainLevelFor(p);
-      } else {
+      } else if (p.kind === 'filter') {
         native = ctx.createBiquadFilter();
         const t = String(p.params?.type ?? 'lowpass');
         native.type = ['lowpass', 'highpass', 'bandpass'].includes(t) ? t : 'lowpass';
         native.frequency.value = filterFreqFor(p);
         native.Q.value = typeof p.params?.q === 'number' ? p.params.q : 1;
+      } else {
+        // envelope: a gain stage the source writes attack/release ramps into
+        native = ctx.createGain();
+        native.gain.value = 1;
       }
       refs.current[p.id] = native;
     }
     return native;
   };
   // Connect a native source through the chain to the output destination.
-  const connectThroughChain = (ctx: any, srcNode: any, processors: GraphNode[]) => {
+  // The chain terminates at a per-audioout mixer (a shared GainNode), so
+  // multiple sources sounding at once sum instead of competing for
+  // ctx.destination — this is what makes simultaneous pads polyphonic.
+  const outMixerRefs = useRef<Record<string, any>>({});
+  const mixerFor = (ctx: any, outId: string): any => {
+    let m = outMixerRefs.current[outId];
+    if (!m) {
+      m = ctx.createGain();
+      m.gain.value = 1;
+      m.connect(ctx.destination);
+      outMixerRefs.current[outId] = m;
+    }
+    return m;
+  };
+  const connectThroughChain = (ctx: any, srcNode: any, processors: GraphNode[], outId: string) => {
     let head = srcNode;
     processors.forEach(p => {
       const native = ensureProcessor(ctx, p);
       head.connect(native);
       head = native;
     });
-    head.connect(ctx.destination);
+    head.connect(mixerFor(ctx, outId));
+  };
+  // Apply attack/release ramps on any envelope processors in a chain.
+  const applyEnvelope = (ctx: any, processors: GraphNode[], durSec: number) => {
+    processors.forEach(p => {
+      if (p.kind !== 'envelope') return;
+      const native = envRefs.current[p.id];
+      if (!native) return;
+      try {
+        const t = ctx.currentTime;
+        const atk = Math.max(0.001, typeof p.params?.attack === 'number' ? p.params.attack : 0.01);
+        const rel = Math.max(0.001, typeof p.params?.release === 'number' ? p.params.release : 0.15);
+        const g = native.gain;
+        g.cancelScheduledValues?.(t);
+        g.setValueAtTime?.(0, t);
+        g.linearRampToValueAtTime?.(1, t + atk);
+        g.setValueAtTime?.(1, Math.max(t + atk, t + durSec - rel));
+        g.linearRampToValueAtTime?.(0, t + Math.max(durSec, atk + rel));
+      } catch {
+        // scheduling unsupported; envelope passes through
+      }
+    });
   };
   const setOscSounding = (n: GraphNode, on: boolean) => {
-    const { processors, reachesOut } = audioChain(n.id);
-    const shouldSound = on && reachesOut;
+    const { processors, reachesOut, outId } = audioChain(n.id);
+    const shouldSound = on && reachesOut && !!outId;
     const existing = oscRefs.current[n.id];
     if (shouldSound && !existing) {
       try {
@@ -332,7 +377,7 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
         const osc = ctx.createOscillator();
         osc.frequency.value = typeof n.params?.freq === 'number' ? n.params.freq : 440;
         osc.type = String(n.params?.wave ?? 'sine');
-        connectThroughChain(ctx, osc, processors);
+        connectThroughChain(ctx, osc, processors, outId!);
         osc.start();
         oscRefs.current[n.id] = osc;
       } catch (e) {
@@ -371,23 +416,26 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     recRef.current = { nodeId: n.id, chunks: [], endAt: Date.now() + maxSec * 1000 };
     setSamplerState(prev => ({ ...prev, [n.id]: 1 }));
   };
-
-  // Play: decode the captured buffer and route it like an osc (through the
-  // processor chain to an audio-out). Requires a chain reaching audio-out.
+  // Play: decode the captured buffer and route it through the chain to an
+  // audio-out mixer. Polyphonic: each trigger spawns its own source node,
+  // so overlapping samples sum at the mixer. Envelope processors in the
+  // chain get their attack/release ramp scheduled per trigger.
   const playSample = (n: GraphNode) => {
     const pcm = sampleBuffers.current[n.id];
     if (!pcm || pcm.length === 0) return;
-    const { processors, reachesOut } = audioChain(n.id);
-    if (!reachesOut) return;
+    const { processors, reachesOut, outId } = audioChain(n.id);
+    if (!reachesOut || !outId) return;
     try {
       if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
       const ctx = audioCtxRef.current;
       const wav = pcmToWav(pcm, sampleRateRef.current);
+      const durSec = pcm.length / sampleRateRef.current;
       const finish = (buf: any) => {
         try {
           const src = ctx.createBufferSource();
           src.buffer = buf;
-          connectThroughChain(ctx, src, processors);
+          connectThroughChain(ctx, src, processors, outId);
+          applyEnvelope(ctx, processors, durSec);
           src.start();
         } catch (e) {
           noteAudioIssue(`sample playback failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -404,15 +452,16 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     }
   };
 
-  // Wired pulses: a rising serial on a sampler's rec/play input fires it.
-  // Guards make this converge: state changes re-run the effect but serials
-  // are unchanged, so no action repeats.
+  // Wired pulses: a rising serial on a sampler's/sample pad's inputs fires
+  // it. Guards make this converge: state changes re-run the effect but
+  // serials are unchanged, so no action repeats.
   const samplerPulseSeen = useRef<Record<string, { rec: number; play: number }>>({});
   useEffect(() => {
-    samplerNodes.forEach(n => {
+    const pads = schema.nodes.filter(n => n.kind === 'sampler' || n.kind === 'samplepad');
+    pads.forEach(n => {
       const seen = samplerPulseSeen.current[n.id] ?? { rec: 0, play: 0 };
       const recEdge = schema.edges.find(e => e.to === n.id && e.toPort === 'rec');
-      const playEdge = schema.edges.find(e => e.to === n.id && e.toPort === 'play');
+      const playEdge = schema.edges.find(e => e.to === n.id && (e.toPort === 'play' || e.toPort === 'trigger'));
       const recVal = recEdge ? toNumber(values[recEdge.from] ?? 0) : 0;
       const playVal = playEdge ? toNumber(values[playEdge.from] ?? 0) : 0;
       if (recVal > seen.rec) { seen.rec = recVal; startSamplerRec(n); }
@@ -431,6 +480,10 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
       gainRefs.current = {};
       Object.values(filterRefs.current).forEach((f: any) => { try { f.disconnect?.(); } catch {} });
       filterRefs.current = {};
+      Object.values(envRefs.current).forEach((f: any) => { try { f.disconnect?.(); } catch {} });
+      envRefs.current = {};
+      Object.values(outMixerRefs.current).forEach((m: any) => { try { m.disconnect?.(); } catch {} });
+      outMixerRefs.current = {};
       if (audioCtxRef.current) {
         try { audioCtxRef.current.close?.(); } catch {}
         audioCtxRef.current = null;
@@ -451,7 +504,8 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
   const customNodes = schema.nodes.filter(n => {
     const builtin = ['tap', 'button', 'textinput', 'audioin', 'osc', 'audioout', 'label', 'log', 'list', 'output',
       'const', 'add', 'subtract', 'multiply', 'divide', 'counter', 'store', 'compare', 'gate', 'and', 'or',
-      'not', 'select', 'accumulate', 'config', 'audiosession', 'pin', 'gain', 'filter', 'sampler', 'input'];
+      'not', 'select', 'accumulate', 'config', 'audiosession', 'pin', 'gain', 'filter', 'sampler', 'samplepad',
+      'envelope', 'motion', 'input'];
     return !builtin.includes(n.kind);
   });
 
@@ -663,6 +717,53 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     </View>
   );
 
+  // Sample Pad: a big tappable pad (color/label customizable). Tap = one
+  // shot (polyphonic via the mixer); long-press toggles record-arm so the
+  // next REC captures into it. Also triggerable via wired pulses.
+  const renderSamplePad = (n: GraphNode) => {
+    const st = samplerState[n.id] ?? 0;
+    const secs = (sampleBuffers.current[n.id]?.length ?? 0) / sampleRateRef.current;
+    const color = typeof n.params?.color === 'string' && n.params.color ? String(n.params.color) : '#5856D6';
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <TouchableOpacity
+          style={[styles.pad, { backgroundColor: color, borderColor: st === 2 ? '#34C759' : 'rgba(255,255,255,0.4)' }]}
+          activeOpacity={0.7}
+          onPress={() => playSample(n)}
+        >
+          <Text style={styles.padLabel}>{String(n.params?.label ?? n.label ?? 'Pad')}</Text>
+          <Text style={styles.padState}>
+            {st === 1 ? '● rec' : st === 2 ? `${secs.toFixed(1)}s` : 'empty'}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.padRec} onPress={() => startSamplerRec(n)}>
+          <Text style={styles.padRecText}>REC</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  };
+
+  // Envelope: shows the attack/release shaping params (applied per trigger)
+  const renderEnvelope = (n: GraphNode) => (
+    <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+      <Text style={styles.audioLabel}>{n.label ?? 'Envelope'}</Text>
+      <Text style={styles.oscState}>
+        atk {String(n.params?.attack ?? 0.01)}s · rel {String(n.params?.release ?? 0.15)}s
+      </Text>
+    </View>
+  );
+
+  // Motion: live tilt readout (drives audio/params when wired)
+  const renderMotion = (n: GraphNode) => {
+    const tilt = values[n.id] ?? 0;
+    return (
+      <View key={n.id} style={[styles.audioCard, positioned(n)]}>
+        <Text style={styles.audioLabel}>{n.label ?? 'Motion'}</Text>
+        <Text style={styles.oscState}>tilt {typeof tilt === 'number' ? tilt.toFixed(2) : '—'}</Text>
+      </View>
+    );
+  };
+
   // Custom/subgraph instance card: label + first output value
   const renderCustom = (n: GraphNode) => (
     <View key={n.id} style={[styles.outputCard, positioned(n)]}>
@@ -682,6 +783,9 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
     gainNodes.length === 0 &&
     filterNodes.length === 0 &&
     samplerNodes.length === 0 &&
+    samplePadNodes.length === 0 &&
+    envelopeNodes.length === 0 &&
+    motionNodes.length === 0 &&
     customNodes.length === 0 &&
     outputs.length === 0;
 
@@ -710,6 +814,9 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {gainNodes.map(renderGain)}
           {filterNodes.map(renderFilter)}
           {samplerNodes.map(renderSampler)}
+          {samplePadNodes.map(renderSamplePad)}
+          {envelopeNodes.map(renderEnvelope)}
+          {motionNodes.map(renderMotion)}
           {audioOutNodes.map(renderAudioOut)}
           {customNodes.map(renderCustom)}
           {outputs.map(renderOutputCard)}
@@ -725,6 +832,9 @@ const GraphRuntime: React.FC<GraphRuntimeProps> = ({ schema, chrome = true }) =>
           {gainNodes.map(renderGain)}
           {filterNodes.map(renderFilter)}
           {samplerNodes.map(renderSampler)}
+          {samplePadNodes.map(renderSamplePad)}
+          {envelopeNodes.map(renderEnvelope)}
+          {motionNodes.map(renderMotion)}
           {audioOutNodes.map(renderAudioOut)}
           {customNodes.map(renderCustom)}
           {outputs.map(renderOutputCard)}
@@ -923,6 +1033,24 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  pad: {
+    borderRadius: 10,
+    borderWidth: 2,
+    paddingVertical: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  padLabel: { color: '#fff', fontSize: 15, fontWeight: '800' },
+  padState: { color: 'rgba(255,255,255,0.85)', fontSize: 11, marginTop: 2, fontFamily: 'Courier New' },
+  padRec: {
+    marginTop: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: '#1a1a1a',
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  padRecText: { color: '#FF3B30', fontSize: 11, fontWeight: '800', letterSpacing: 1 },
   outputCard: {
     backgroundColor: '#f5f9ff',
     borderRadius: 8,

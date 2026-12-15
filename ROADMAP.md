@@ -89,9 +89,23 @@ working sessions. Newest context at top of each section.
    any-order gain/filter processors → audioout. "Hand Sampler" example
    graph bundles with the build (Projects → "+ Example" → transfer to any
    device, no network).
+   ADDED (Dec 2025): `samplepad` (big tappable pad, customizable
+   color/label, REC + one-shot trigger) and `envelope` (attack/release
+   shaping as a chain processor, ramps scheduled per trigger). Polyphony:
+   each audioout now terminates chains in a shared mixer GainNode, so
+   overlapping pads sum instead of cutting off — simultaneous playback
+   confirmed by construction. `motion` (accelerometer tilt x/y/z source)
+   registered + evaluator/runtime card done, but the live sensor feed
+   needs react-native-sensors installed on the Mac (dependency change,
+   deferred until requested).
    REMAINING: route selection (needs a lib that exposes AVAudioSession
    route control); sample persistence (buffers are in-memory only);
-   user-defined software integration into device family.
+   file-loaded samples (currently mic-recorded only); user-defined
+   software integration into device family.
+   PARKED (recommendation logged): consolidating add/subtract/multiply/
+   divide into one "math" node — don't; per-op nodes read better on
+   canvas and match TD's Math CHOP granularity anyway. Series math
+   (element-wise on series) is the valuable version; its own kind later.
    KNOWN ISSUE (device-tested Dec 2025): sampler→audioout works (session
    fix confirmed), but a `filter` in the chain passes silence. Lib's
    BiquadFilterNode API matches our usage (type/frequency/Q verified
